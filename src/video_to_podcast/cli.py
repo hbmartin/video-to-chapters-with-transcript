@@ -55,12 +55,7 @@ def process_video(args):
     # Step 3: Extract frames
     logger.info("Extracting frames...")
     extractor = FrameExtractor(db)
-
-    # Get fresh video instance for frame extraction
-    with db as session:
-        video = session.query(Video).filter_by(id=video_id).first()
-
-    frames = extractor.extract_frames(video)
+    frames = extractor.extract_frames(video_id)
     if not frames:
         logger.error("Failed to extract frames")
         return 1

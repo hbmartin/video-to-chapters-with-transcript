@@ -51,11 +51,27 @@ class FrameExtractor:
             if cap:
                 cap.release()
 
-    def extract_frames(self, video: Video) -> List[Frame]:
+    def extract_frames(self, video_or_id) -> List[Frame]:
         """Extract frames from video at regular intervals."""
+        # Handle both video object and video ID
+        if isinstance(video_or_id, int):
+            video_id = video_or_id
+        else:
+            # Try to get ID without triggering session error
+            try:
+                video_id = video_or_id.id
+            except:
+                # If that fails, search by file path
+                with self.db as session:
+                    video_temp = session.query(Video).filter_by(file_path=video_or_id.file_path).first()
+                    if not video_temp:
+                        logger.error("Could not find video in database")
+                        return []
+                    video_id = video_temp.id
+
         # Get fresh video instance within session context
         with self.db as session:
-            video_fresh = session.query(Video).filter_by(id=video.id).first()
+            video_fresh = session.query(Video).filter_by(id=video_id).first()
             if not video_fresh:
                 logger.error("Could not find video in database")
                 return []
