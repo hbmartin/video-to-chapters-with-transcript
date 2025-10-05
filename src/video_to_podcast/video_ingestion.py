@@ -95,13 +95,20 @@ class VideoIngestion:
             metadata = {'duration': 0}
 
         # Check if video already exists in database
+        existing_id = None
         with self.db as session:
             existing = session.query(Video).filter_by(file_path=str(file_path)).first()
             if existing:
                 logger.info(f"Video already in database: {file_path}")
-                return existing
+                existing_id = existing.id
 
-            # Create new video record
+        # Return fresh instance from new session if exists
+        if existing_id:
+            with self.db as session:
+                return session.query(Video).filter_by(id=existing_id).first()
+
+        # Create new video record
+        with self.db as session:
             video = Video(
                 file_path=str(file_path),
                 file_name=file_path.name,

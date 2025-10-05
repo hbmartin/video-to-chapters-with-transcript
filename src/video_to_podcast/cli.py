@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 from loguru import logger
 from .config import config
-from .models import Database
+from .models import Database, Video
 from .video_ingestion import VideoIngestion
 from .transcript_generator import TranscriptGenerator
 from .frame_extractor import FrameExtractor
@@ -37,9 +37,17 @@ def process_video(args):
         logger.error("Failed to ingest video")
         return 1
 
+    # Store video ID to avoid session issues
+    video_id = video.id
+
     # Step 2: Generate transcript
     logger.info("Generating transcript...")
     transcript_gen = TranscriptGenerator(db)
+
+    # Get fresh video instance
+    with db as session:
+        video = session.query(Video).filter_by(id=video_id).first()
+
     transcript = transcript_gen.generate_transcript(video)
     if not transcript:
         logger.warning("Failed to generate transcript, continuing without it")
@@ -47,6 +55,11 @@ def process_video(args):
     # Step 3: Extract frames
     logger.info("Extracting frames...")
     extractor = FrameExtractor(db)
+
+    # Get fresh video instance
+    with db as session:
+        video = session.query(Video).filter_by(id=video_id).first()
+
     frames = extractor.extract_frames(video)
     if not frames:
         logger.error("Failed to extract frames")
@@ -69,7 +82,7 @@ def process_video(args):
 
     # Use custom threshold if provided
     threshold = args.threshold if args.threshold else config.visual_change_threshold
-    chapters = chapter_gen.regenerate_chapters(video.id, threshold)
+    chapters = chapter_gen.regenerate_chapters(video_id, threshold)
 
     if not chapters:
         logger.warning("No chapters generated")
