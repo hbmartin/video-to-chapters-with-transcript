@@ -111,13 +111,19 @@ class VideoIngestion:
             session.add(video)
             session.commit()
 
+            # Need to refresh to get the ID
+            session.refresh(video)
+            video_id = video.id
+
             logger.success(f"Video ingested successfully: {file_path}")
             logger.info(f"Duration: {metadata['duration']:.2f} seconds")
             if metadata.get('width'):
                 logger.info(f"Resolution: {metadata['width']}x{metadata['height']}")
                 logger.info(f"FPS: {metadata['fps']:.2f}")
 
-            return video
+        # Return a fresh instance from a new session to avoid detached instance errors
+        with self.db as session:
+            return session.query(Video).filter_by(id=video_id).first()
 
     def get_video_by_id(self, video_id: int) -> Optional[Video]:
         """Get video by ID from database."""
