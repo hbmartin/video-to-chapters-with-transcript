@@ -1,0 +1,5 @@
+- Always use `uv` for python related commands
+- Never call `pip` or `python` directly
+- Write unit tests with pytest for business logic (but do not try to test with actual API calls)
+- git commit each step as you work
+- never print output directly, use loguru
