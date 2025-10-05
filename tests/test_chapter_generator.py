@@ -1,0 +1,212 @@
+"""Tests for chapter generator."""
+
+import pytest
+from unittest.mock import Mock, patch, MagicMock
+from src.video_to_podcast.chapter_generator import ChapterGenerator
+from src.video_to_podcast.models import Video, Chapter, Frame, Transcript, Database
+
+
+@pytest.fixture
+def mock_database():
+    """Create mock database."""
+    db = Mock(spec=Database)
+    mock_session = MagicMock()
+    db.__enter__ = Mock(return_value=mock_session)
+    db.__exit__ = Mock(return_value=None)
+    db.get_session = Mock(return_value=mock_session)
+    return db
+
+
+@pytest.fixture
+def chapter_gen(mock_database):
+    """Create chapter generator with mock database."""
+    return ChapterGenerator(mock_database)
+
+
+def test_create_chapter_mock(chapter_gen):
+    """Test mock chapter creation."""
+    chapter = chapter_gen.create_chapter_mock(
+        video_id=1,
+        chapter_number=1,
+        start_time=0,
+        end_time=120,
+        transcript_text="This is test transcript content for the chapter."
+    )
+
+    assert chapter.video_id == 1
+    assert chapter.chapter_number == 1
+    assert chapter.start_time == 0
+    assert chapter.end_time == 120
+    assert "Chapter 1" in chapter.title
+    assert "This is test transcript" in chapter.summary
+    assert chapter.transcript_segment == "This is test transcript content for the chapter."
+
+
+def test_generate_chapter_summary_mock(chapter_gen):
+    """Test mock summary generation."""
+    chapter_gen.model = None  # No API
+
+    result = chapter_gen.generate_chapter_summary(
+        transcript_text="Test transcript",
+        visual_description="Scene change",
+        chapter_number=5
+    )
+
+    assert result['title'] == "Chapter 5"
+    assert "Test transcript" in result['summary']
+
+
+@patch('src.video_to_podcast.chapter_generator.genai')
+def test_generate_chapter_summary_with_api(mock_genai, chapter_gen):
+    """Test summary generation with mocked API."""
+    # Setup mock
+    mock_model = MagicMock()
+    mock_response = MagicMock()
+    mock_response.text = "TITLE: Introduction to Topic\nSUMMARY: This chapter introduces the main concepts."
+    mock_model.generate_content.return_value = mock_response
+    chapter_gen.model = mock_model
+
+    result = chapter_gen.generate_chapter_summary(
+        transcript_text="Welcome to our presentation about...",
+        visual_description="Presenter on stage",
+        chapter_number=1
+    )
+
+    assert result['title'] == "Introduction to Topic"
+    assert result['summary'] == "This chapter introduces the main concepts."
+
+
+def test_generate_chapters_fixed_interval(chapter_gen):
+    """Test fixed interval chapter generation."""
+    video = Video(id=1, file_path="/tmp/video.mp4", file_name="video.mp4", duration=600)
+    transcript = Transcript(id=1, video_id=1, file_path="/tmp/transcript.json", text="Full transcript")
+
+    # Mock transcript generator methods
+    chapter_gen.transcript_gen.get_transcript_at_time = Mock(return_value="Segment text")
+
+    # Generate chapters every 5 minutes
+    chapters = chapter_gen.generate_chapters_fixed_interval(video, transcript, interval_seconds=300)
+
+    # Should create 2 chapters for 10-minute video
+    assert len(chapters) == 2
+    assert chapters[0].start_time == 0
+    assert chapters[0].end_time == 300
+    assert chapters[1].start_time == 300
+    assert chapters[1].end_time == 600
+
+
+def test_generate_chapters_from_boundaries(chapter_gen):
+    """Test chapter generation from scene boundaries."""
+    video = Video(id=1, file_path="/tmp/video.mp4", file_name="video.mp4", duration=600)
+    transcript = Transcript(id=1, video_id=1, file_path="/tmp/transcript.json", text="Full transcript")
+
+    scene_boundaries = [
+        Frame(id=2, video_id=1, timestamp=120, file_path="/tmp/frame2.jpg",
+              visual_change_description="Scene change to outdoor"),
+        Frame(id=4, video_id=1, timestamp=360, file_path="/tmp/frame4.jpg",
+              visual_change_description="New speaker appears"),
+    ]
+
+    all_frames = [
+        Frame(id=1, video_id=1, timestamp=0, file_path="/tmp/frame1.jpg"),
+        Frame(id=2, video_id=1, timestamp=120, file_path="/tmp/frame2.jpg",
+              visual_change_description="Scene change to outdoor"),
+        Frame(id=3, video_id=1, timestamp=240, file_path="/tmp/frame3.jpg"),
+        Frame(id=4, video_id=1, timestamp=360, file_path="/tmp/frame4.jpg",
+              visual_change_description="New speaker appears"),
+        Frame(id=5, video_id=1, timestamp=480, file_path="/tmp/frame5.jpg"),
+    ]
+
+    # Mock database query
+    mock_session = chapter_gen.db.__enter__.return_value
+    mock_session.query().filter_by().order_by().all.return_value = all_frames
+
+    # Mock transcript generator
+    chapter_gen.transcript_gen.get_transcript_at_time = Mock(return_value="Segment text")
+
+    # Mock model for summary generation
+    chapter_gen.model = None  # Use mock summaries
+
+    chapters = chapter_gen.generate_chapters_from_boundaries(video, scene_boundaries, transcript)
+
+    # Should create 3 chapters (0-120, 120-360, 360-600)
+    assert len(chapters) == 3
+    assert chapters[0].start_time == 0
+    assert chapters[0].end_time == 120
+    assert chapters[1].start_time == 120
+    assert chapters[1].end_time == 360
+    assert chapters[2].start_time == 360
+    assert chapters[2].end_time == 600
+
+
+def test_regenerate_chapters(chapter_gen):
+    """Test regenerating chapters with new threshold."""
+    video = Video(id=1, file_path="/tmp/video.mp4", file_name="video.mp4", duration=600)
+
+    frames = [
+        Frame(id=1, video_id=1, timestamp=0, file_path="/tmp/frame1.jpg",
+              visual_change_score=None),
+        Frame(id=2, video_id=1, timestamp=120, file_path="/tmp/frame2.jpg",
+              visual_change_score=0.3),
+        Frame(id=3, video_id=1, timestamp=240, file_path="/tmp/frame3.jpg",
+              visual_change_score=0.7),
+        Frame(id=4, video_id=1, timestamp=360, file_path="/tmp/frame4.jpg",
+              visual_change_score=0.4),
+    ]
+
+    transcript = Transcript(id=1, video_id=1, file_path="/tmp/transcript.json", text="Full transcript")
+
+    # Mock database queries
+    mock_session = chapter_gen.db.__enter__.return_value
+    mock_session.query().filter_by().first.return_value = video
+    mock_session.query().filter_by().order_by().all.return_value = frames
+    mock_session.query().filter_by().delete.return_value = None
+
+    # First query returns video
+    video_query = MagicMock()
+    video_query.filter_by().first.return_value = video
+
+    # Second query returns frames
+    frame_query = MagicMock()
+    frame_query.filter_by().order_by().all.return_value = frames
+
+    # Third query returns transcript
+    transcript_query = MagicMock()
+    transcript_query.filter_by().first.return_value = transcript
+
+    mock_session.query.side_effect = [
+        MagicMock(filter_by=MagicMock(return_value=MagicMock(delete=MagicMock()))),  # Delete chapters
+        video_query,
+        frame_query,
+        transcript_query,
+        frame_query  # For generate_chapters_from_boundaries
+    ]
+
+    # Mock transcript generator
+    chapter_gen.transcript_gen.get_transcript_at_time = Mock(return_value="Segment text")
+
+    # Regenerate with threshold of 0.6
+    chapters = chapter_gen.regenerate_chapters(video_id=1, threshold=0.6)
+
+    # Should find 1 scene boundary (frame 3 with score 0.7)
+    # This creates 2 chapters
+    assert len(chapters) == 2
+
+
+def test_get_chapters_for_video(chapter_gen):
+    """Test retrieving chapters for a video."""
+    mock_chapters = [
+        Chapter(video_id=1, chapter_number=1, start_time=0, end_time=120,
+                title="Chapter 1", summary="Summary 1"),
+        Chapter(video_id=1, chapter_number=2, start_time=120, end_time=240,
+                title="Chapter 2", summary="Summary 2"),
+    ]
+
+    mock_session = chapter_gen.db.__enter__.return_value
+    mock_session.query().filter_by().order_by().all.return_value = mock_chapters
+
+    chapters = chapter_gen.get_chapters_for_video(video_id=1)
+
+    assert len(chapters) == 2
+    assert chapters[0].title == "Chapter 1"
+    assert chapters[1].title == "Chapter 2"
