@@ -69,12 +69,20 @@ class TranscriptGenerator:
             logger.error(f"Error extracting audio: {e}")
             return None
 
-    def generate_transcript_mock(self, video: Video) -> Optional[Transcript]:
+    def generate_transcript_mock(self, video_id: int) -> Optional[Transcript]:
         """Generate mock transcript for testing (when API is not available)."""
         logger.warning("Using mock transcript generation (API not called)")
 
+        # Get video details within session context
+        with self.db as session:
+            video_fresh = session.query(Video).filter_by(id=video_id).first()
+            if not video_fresh:
+                logger.error("Could not find video in database")
+                return None
+            video_id = video_fresh.id
+            duration = video_fresh.duration or 300  # Default to 5 minutes
+
         # Create mock transcript data
-        duration = video.duration or 300  # Default to 5 minutes
         segments = []
 
         # Generate mock segments every 30 seconds
@@ -92,14 +100,14 @@ class TranscriptGenerator:
         }
 
         # Save transcript to file
-        transcript_path = config.transcripts_dir / f"{video.id}_transcript.json"
+        transcript_path = config.transcripts_dir / f"{video_id}_transcript.json"
         with open(transcript_path, 'w') as f:
             json.dump(transcript_data, f, indent=2)
 
         # Save to database
         with self.db as session:
             transcript = Transcript(
-                video_id=video.id,
+                video_id=video_id,
                 file_path=str(transcript_path),
                 text=transcript_data['text'],
                 assemblyai_id='mock-id'
@@ -110,21 +118,42 @@ class TranscriptGenerator:
             logger.success(f"Mock transcript saved to: {transcript_path}")
             return transcript
 
-    def generate_transcript(self, video: Video) -> Optional[Transcript]:
+    def generate_transcript(self, video_or_id) -> Optional[Transcript]:
         """Generate transcript for video using AssemblyAI."""
+        # Get video ID
+        if isinstance(video_or_id, int):
+            video_id = video_or_id
+            with self.db as session:
+                video = session.query(Video).filter_by(id=video_id).first()
+                if not video:
+                    logger.error(f"Video with ID {video_id} not found")
+                    return None
+        else:
+            # It's a video object - get fresh instance
+            with self.db as session:
+                video = session.query(Video).filter_by(id=video_or_id.id).first()
+                if not video:
+                    logger.error("Could not find video in database")
+                    return None
+                video_id = video.id
+
         # Check if transcript already exists
         with self.db as session:
-            existing = session.query(Transcript).filter_by(video_id=video.id).first()
+            existing = session.query(Transcript).filter_by(video_id=video_id).first()
             if existing:
-                logger.info(f"Transcript already exists for video {video.id}")
+                logger.info(f"Transcript already exists for video {video_id}")
                 return existing
 
         # If no API key, use mock
         if not self.transcriber:
-            return self.generate_transcript_mock(video)
+            return self.generate_transcript_mock(video_id)
 
         # Extract audio from video
-        video_path = Path(video.file_path)
+        # Get fresh video instance for file path
+        with self.db as session:
+            video = session.query(Video).filter_by(id=video_id).first()
+            video_path = Path(video.file_path)
+
         audio_path = self.extract_audio(video_path)
         if not audio_path:
             return None
@@ -180,14 +209,14 @@ class TranscriptGenerator:
             }
 
             # Save to file
-            transcript_path = config.transcripts_dir / f"{video.id}_transcript.json"
+            transcript_path = config.transcripts_dir / f"{video_id}_transcript.json"
             with open(transcript_path, 'w') as f:
                 json.dump(transcript_data, f, indent=2)
 
             # Save to database
             with self.db as session:
                 transcript = Transcript(
-                    video_id=video.id,
+                    video_id=video_id,
                     file_path=str(transcript_path),
                     text=transcript_response.text,
                     assemblyai_id=transcript_response.id

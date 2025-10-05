@@ -37,18 +37,18 @@ def process_video(args):
         logger.error("Failed to ingest video")
         return 1
 
-    # Store video ID to avoid session issues
-    video_id = video.id
+    # Get video ID within a session context
+    with db as session:
+        video = session.query(Video).filter_by(file_path=str(video_path.resolve())).first()
+        if not video:
+            logger.error("Could not find video in database")
+            return 1
+        video_id = video.id
 
     # Step 2: Generate transcript
     logger.info("Generating transcript...")
     transcript_gen = TranscriptGenerator(db)
-
-    # Get fresh video instance
-    with db as session:
-        video = session.query(Video).filter_by(id=video_id).first()
-
-    transcript = transcript_gen.generate_transcript(video)
+    transcript = transcript_gen.generate_transcript(video_id)
     if not transcript:
         logger.warning("Failed to generate transcript, continuing without it")
 
@@ -56,7 +56,7 @@ def process_video(args):
     logger.info("Extracting frames...")
     extractor = FrameExtractor(db)
 
-    # Get fresh video instance
+    # Get fresh video instance for frame extraction
     with db as session:
         video = session.query(Video).filter_by(id=video_id).first()
 

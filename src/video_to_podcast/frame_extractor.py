@@ -53,13 +53,20 @@ class FrameExtractor:
 
     def extract_frames(self, video: Video) -> List[Frame]:
         """Extract frames from video at regular intervals."""
-        video_path = Path(video.file_path)
+        # Get fresh video instance within session context
+        with self.db as session:
+            video_fresh = session.query(Video).filter_by(id=video.id).first()
+            if not video_fresh:
+                logger.error("Could not find video in database")
+                return []
+            video_id = video_fresh.id
+            video_path = Path(video_fresh.file_path)
 
         # Check if frames already exist
         with self.db as session:
-            existing_frames = session.query(Frame).filter_by(video_id=video.id).all()
+            existing_frames = session.query(Frame).filter_by(video_id=video_id).all()
             if existing_frames:
-                logger.info(f"Found {len(existing_frames)} existing frames for video {video.id}")
+                logger.info(f"Found {len(existing_frames)} existing frames for video {video_id}")
                 return existing_frames
 
         frames = []
@@ -89,7 +96,7 @@ class FrameExtractor:
                     # Save frame record to database
                     with self.db as session:
                         frame = Frame(
-                            video_id=video.id,
+                            video_id=video_id,
                             timestamp=timestamp,
                             file_path=str(frame_path)
                         )
