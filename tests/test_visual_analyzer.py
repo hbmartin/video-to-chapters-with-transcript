@@ -2,8 +2,8 @@
 
 import pytest
 from unittest.mock import Mock, patch, MagicMock
-from src.video_to_podcast.visual_analyzer import VisualAnalyzer
-from src.video_to_podcast.models import Frame, Database
+from src.video_to_chapters.visual_analyzer import VisualAnalyzer
+from src.video_to_chapters.models import Frame, Database
 
 
 @pytest.fixture
@@ -139,8 +139,8 @@ def test_analyze_all_frames_single(analyzer):
     assert len(results) == 0
 
 
-@patch('src.video_to_podcast.visual_analyzer.Image')
-@patch('src.video_to_podcast.visual_analyzer.genai')
+@patch('src.video_to_chapters.visual_analyzer.Image')
+@patch('src.video_to_chapters.visual_analyzer.genai')
 def test_analyze_frame_pair_with_api(mock_genai, mock_image, analyzer):
     """Test frame analysis with mocked Gemini API."""
     # Setup mocks

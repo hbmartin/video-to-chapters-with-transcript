@@ -2,8 +2,8 @@
 
 import pytest
 from unittest.mock import Mock, patch, MagicMock
-from src.video_to_podcast.chapter_generator import ChapterGenerator
-from src.video_to_podcast.models import Video, Chapter, Frame, Transcript, Database
+from src.video_to_chapters.chapter_generator import ChapterGenerator
+from src.video_to_chapters.models import Video, Chapter, Frame, Transcript, Database
 
 
 @pytest.fixture
@@ -56,7 +56,7 @@ def test_generate_chapter_summary_mock(chapter_gen):
     assert "Test transcript" in result['summary']
 
 
-@patch('src.video_to_podcast.chapter_generator.genai')
+@patch('src.video_to_chapters.chapter_generator.genai')
 def test_generate_chapter_summary_with_api(mock_genai, chapter_gen):
     """Test summary generation with mocked API."""
     # Setup mock

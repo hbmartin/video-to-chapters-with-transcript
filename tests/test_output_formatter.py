@@ -1,8 +1,8 @@
 """Tests for output formatter."""
 
 import pytest
-from src.video_to_podcast.output_formatter import OutputFormatter
-from src.video_to_podcast.models import Chapter
+from src.video_to_chapters.output_formatter import OutputFormatter
+from src.video_to_chapters.models import Chapter
 
 
 def create_test_chapters():

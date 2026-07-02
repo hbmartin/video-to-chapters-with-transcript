@@ -5,7 +5,7 @@ import tempfile
 from pathlib import Path
 import pytest
 from unittest.mock import patch
-from src.video_to_podcast.config import Config
+from src.video_to_chapters.config import Config
 
 
 def test_config_defaults():

@@ -4,13 +4,13 @@ import pytest
 import tempfile
 from pathlib import Path
 from unittest.mock import Mock, patch, MagicMock
-from src.video_to_podcast.models import Database, Video, Transcript, Frame, Chapter
-from src.video_to_podcast.video_ingestion import VideoIngestion
-from src.video_to_podcast.transcript_generator import TranscriptGenerator
-from src.video_to_podcast.frame_extractor import FrameExtractor
-from src.video_to_podcast.visual_analyzer import VisualAnalyzer
-from src.video_to_podcast.chapter_generator import ChapterGenerator
-from src.video_to_podcast.output_formatter import OutputFormatter
+from src.video_to_chapters.models import Database, Video, Transcript, Frame, Chapter
+from src.video_to_chapters.video_ingestion import VideoIngestion
+from src.video_to_chapters.transcript_generator import TranscriptGenerator
+from src.video_to_chapters.frame_extractor import FrameExtractor
+from src.video_to_chapters.visual_analyzer import VisualAnalyzer
+from src.video_to_chapters.chapter_generator import ChapterGenerator
+from src.video_to_chapters.output_formatter import OutputFormatter
 
 
 @pytest.fixture
@@ -183,7 +183,7 @@ def test_frame_extraction_intervals(mock_cv2_capture):
         extractor.interval_seconds = 60  # Extract every minute
 
         with patch('cv2.imwrite', return_value=True), \
-             patch('src.video_to_podcast.config.config.frames_dir', Path(tmpdir)):
+             patch('src.video_to_chapters.config.config.frames_dir', Path(tmpdir)):
 
             frames = extractor.extract_frames(video)
 

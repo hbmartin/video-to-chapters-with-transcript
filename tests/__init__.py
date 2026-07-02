@@ -1,1 +1,1 @@
-"""Test suite for video-to-podcast."""
+"""Test suite for video-to-chapters."""
