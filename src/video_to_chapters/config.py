@@ -37,11 +37,17 @@ class Config:
     # Database
     database_path: str = field(default_factory=lambda: _env("DATABASE_PATH", "video_chapters.db"))
 
-    # Frame extraction
-    frame_interval_seconds: int = 120  # 2 minutes
+    # Frame extraction. Scene scoring is local (free), so sampling can be much
+    # finer than when every pair cost an API call.
+    frame_interval_seconds: int = field(
+        default_factory=lambda: int(_env("FRAME_INTERVAL_SECONDS", "30"))
+    )
 
     # Visual change detection
     visual_change_threshold: float = 0.5  # Default threshold for scene changes
+
+    # Concurrent Gemini calls for boundary descriptions and chapter summaries
+    gemini_max_workers: int = field(default_factory=lambda: int(_env("GEMINI_MAX_WORKERS", "4")))
 
     # Output paths
     output_dir: Path = field(default_factory=lambda: Path(_env("OUTPUT_DIR", "./output")))

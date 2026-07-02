@@ -13,8 +13,9 @@ def test_config_defaults():
     config = Config()
 
     assert config.database_path == "video_chapters.db"
-    assert config.frame_interval_seconds == 120
+    assert config.frame_interval_seconds == 30
     assert config.visual_change_threshold == 0.5
+    assert config.gemini_max_workers == 4
     assert isinstance(config.output_dir, Path)
     assert isinstance(config.frames_dir, Path)
     assert isinstance(config.transcripts_dir, Path)

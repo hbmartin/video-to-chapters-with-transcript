@@ -63,10 +63,8 @@ def test_full_pipeline_mock(temp_db):
 
     # Step 4: Visual analysis (mock)
     analyzer = VisualAnalyzer(temp_db, use_mock=True)
-    for i, frame in enumerate(frames[1:], 1):
-        score, desc = analyzer.analyze_frame_pair_mock(frames[i-1], frame)
-        frame.visual_change_score = score
-        frame.visual_change_description = desc
+    results = analyzer.analyze_all_frames(frames)
+    assert len(results) == len(frames) - 1
 
     # Step 5: Chapter generation
     chapter_gen = ChapterGenerator(temp_db, use_mock=True)

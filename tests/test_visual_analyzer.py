@@ -1,10 +1,13 @@
-"""Tests for visual analyzer."""
+"""Tests for visual analyzer and local scene detection."""
 
+import numpy as np
 import pytest
 from unittest.mock import Mock, patch, MagicMock
-from src.video_to_chapters.gemini import FrameComparison, GeminiError
+
+from src.video_to_chapters.gemini import FrameChangeDescription, GeminiError
+from src.video_to_chapters.models import Database, Frame
+from src.video_to_chapters.scene_detector import SceneDetector
 from src.video_to_chapters.visual_analyzer import VisualAnalysisError, VisualAnalyzer
-from src.video_to_chapters.models import Frame, Database
 
 
 @pytest.fixture
@@ -22,18 +25,84 @@ def analyzer(mock_database):
     return VisualAnalyzer(mock_database, use_mock=True)
 
 
-def test_analyze_frame_pair_mock(analyzer):
-    """Test mock frame analysis in explicit mock mode."""
-    # Create test frames
-    frame1 = Frame(id=1, video_id=1, timestamp=0, file_path="/tmp/frame1.jpg")
-    frame2 = Frame(id=2, video_id=1, timestamp=120, file_path="/tmp/frame2.jpg")
+def _write_image(path, value):
+    """Write a small solid-color test image."""
+    import cv2
 
-    score, description = analyzer.analyze_frame_pair_mock(frame1, frame2)
+    img = np.full((64, 64, 3), value, dtype=np.uint8)
+    cv2.imwrite(str(path), img)
+    return path
 
-    # Check results are in valid range
-    assert 0 <= score <= 1
-    assert isinstance(description, str)
-    assert len(description) > 0
+
+# ----------------------------------------------------------------------
+# SceneDetector (local scoring)
+# ----------------------------------------------------------------------
+
+def test_scene_detector_identical_images(tmp_path):
+    """Identical frames score near zero change."""
+    path1 = _write_image(tmp_path / "a.png", 128)
+    path2 = _write_image(tmp_path / "b.png", 128)
+
+    score = SceneDetector().score_pair(path1, path2)
+
+    assert score is not None
+    assert score < 0.1
+
+
+def test_scene_detector_different_images(tmp_path):
+    """Completely different frames score high change."""
+    path1 = _write_image(tmp_path / "black.png", 0)
+    path2 = _write_image(tmp_path / "white.png", 255)
+
+    score = SceneDetector().score_pair(path1, path2)
+
+    assert score is not None
+    assert score > 0.5
+
+
+def test_scene_detector_unreadable_image(tmp_path):
+    """Unreadable images return None instead of a fake score."""
+    path1 = _write_image(tmp_path / "a.png", 128)
+
+    assert SceneDetector().score_pair(path1, tmp_path / "missing.png") is None
+
+
+# ----------------------------------------------------------------------
+# VisualAnalyzer scoring
+# ----------------------------------------------------------------------
+
+def test_score_all_frames_local(mock_database, tmp_path):
+    """Local scoring fills in scores without any API client."""
+    analyzer = VisualAnalyzer(mock_database, use_mock=True)
+    analyzer.use_mock = False  # exercise the local scoring path (no API involved)
+    analyzer.db.__enter__.return_value = MagicMock()
+
+    path1 = _write_image(tmp_path / "f1.png", 0)
+    path2 = _write_image(tmp_path / "f2.png", 255)
+    frames = [
+        Frame(id=1, video_id=1, timestamp=0, file_path=str(path1)),
+        Frame(id=2, video_id=1, timestamp=30, file_path=str(path2)),
+    ]
+
+    analyzer.score_all_frames(frames)
+
+    assert frames[1].visual_change_score is not None
+    assert frames[1].visual_change_score > 0.5
+
+
+def test_score_all_frames_skips_unreadable(mock_database, tmp_path):
+    """Unreadable frames are skipped, not given fabricated scores."""
+    analyzer = VisualAnalyzer(mock_database, use_mock=True)
+    analyzer.use_mock = False
+
+    frames = [
+        Frame(id=1, video_id=1, timestamp=0, file_path="/nonexistent/f1.png"),
+        Frame(id=2, video_id=1, timestamp=30, file_path="/nonexistent/f2.png"),
+    ]
+
+    analyzer.score_all_frames(frames)
+
+    assert frames[1].visual_change_score is None
 
 
 def test_detect_scene_boundaries(analyzer):
@@ -60,6 +129,125 @@ def test_detect_scene_boundaries(analyzer):
     assert boundaries[0].id == 3
     assert boundaries[1].id == 5
 
+
+# ----------------------------------------------------------------------
+# Gemini boundary descriptions
+# ----------------------------------------------------------------------
+
+@patch('src.video_to_chapters.visual_analyzer.Image')
+def test_describe_frame_pair_with_api(mock_image, analyzer):
+    """Frame descriptions come from the structured Gemini response."""
+    analyzer.use_mock = False
+    analyzer.client = MagicMock()
+    analyzer.client.generate_structured.return_value = FrameChangeDescription(
+        description="Scene transition detected"
+    )
+    mock_image.open.return_value = MagicMock()
+
+    frame1 = Frame(id=1, video_id=1, timestamp=0, file_path="/tmp/frame1.jpg")
+    frame2 = Frame(id=2, video_id=1, timestamp=120, file_path="/tmp/frame2.jpg")
+
+    description = analyzer.describe_frame_pair(frame1, frame2)
+
+    assert description == "Scene transition detected"
+    analyzer.client.generate_structured.assert_called_once()
+
+
+@patch('src.video_to_chapters.visual_analyzer.Image')
+def test_describe_frame_pair_api_failure_raises(mock_image, analyzer):
+    """API failures surface as errors instead of fabricated descriptions."""
+    analyzer.use_mock = False
+    analyzer.client = MagicMock()
+    analyzer.client.generate_structured.side_effect = GeminiError("boom")
+    mock_image.open.return_value = MagicMock()
+
+    frame1 = Frame(id=1, video_id=1, timestamp=0, file_path="/tmp/frame1.jpg")
+    frame2 = Frame(id=2, video_id=1, timestamp=120, file_path="/tmp/frame2.jpg")
+
+    with pytest.raises(VisualAnalysisError):
+        analyzer.describe_frame_pair(frame1, frame2)
+
+
+@patch('src.video_to_chapters.visual_analyzer.Image')
+def test_describe_boundaries_skips_failures(mock_image, analyzer):
+    """A failed description is skipped; the boundary itself is unaffected."""
+    analyzer.use_mock = False
+    analyzer.client = MagicMock()
+    analyzer.client.generate_structured.side_effect = GeminiError("boom")
+    analyzer.max_workers = 1
+    mock_image.open.return_value = MagicMock()
+    analyzer.db.__enter__.return_value = MagicMock()
+
+    frames = [
+        Frame(id=1, video_id=1, timestamp=0, file_path="/tmp/f1.jpg"),
+        Frame(id=2, video_id=1, timestamp=120, file_path="/tmp/f2.jpg",
+              visual_change_score=0.9),
+    ]
+
+    described = analyzer.describe_boundaries(frames, threshold=0.5)
+
+    assert described == 0
+    assert frames[1].visual_change_description is None
+    # Boundary detection still works off the local score
+    assert analyzer.detect_scene_boundaries(frames, threshold=0.5) == [frames[1]]
+
+
+def test_describe_boundaries_only_calls_api_for_boundaries(analyzer):
+    """Frames below the threshold never reach the API."""
+    analyzer.use_mock = False
+    analyzer.client = MagicMock()
+    analyzer.client.generate_structured.return_value = FrameChangeDescription(description="d")
+    analyzer.db.__enter__.return_value = MagicMock()
+
+    frames = [
+        Frame(id=1, video_id=1, timestamp=0, file_path="/tmp/f1.jpg"),
+        Frame(id=2, video_id=1, timestamp=30, file_path="/tmp/f2.jpg",
+              visual_change_score=0.1),
+        Frame(id=3, video_id=1, timestamp=60, file_path="/tmp/f3.jpg",
+              visual_change_score=0.2),
+    ]
+
+    with patch('src.video_to_chapters.visual_analyzer.Image'):
+        described = analyzer.describe_boundaries(frames, threshold=0.5)
+
+    assert described == 0
+    analyzer.client.generate_structured.assert_not_called()
+
+
+def test_analyze_all_frames_mock(analyzer):
+    """Full analysis works end-to-end in mock mode."""
+    analyzer.db.__enter__.return_value = MagicMock()
+    frames = [
+        Frame(id=1, video_id=1, timestamp=0, file_path="/tmp/frame1.jpg"),
+        Frame(id=2, video_id=1, timestamp=120, file_path="/tmp/frame2.jpg"),
+        Frame(id=3, video_id=1, timestamp=240, file_path="/tmp/frame3.jpg"),
+    ]
+
+    results = analyzer.analyze_all_frames(frames)
+
+    # Should analyze 2 pairs (1-2 and 2-3)
+    assert len(results) == 2
+    for frame, score, description in results:
+        assert isinstance(frame, Frame)
+        assert 0 <= score <= 1
+        assert isinstance(description, str)
+
+
+def test_analyze_all_frames_single(analyzer):
+    """Test analyzing with single frame."""
+    frames = [
+        Frame(id=1, video_id=1, timestamp=0, file_path="/tmp/frame1.jpg"),
+    ]
+
+    results = analyzer.analyze_all_frames(frames)
+
+    # Should return empty list for single frame
+    assert len(results) == 0
+
+
+# ----------------------------------------------------------------------
+# Summary statistics
+# ----------------------------------------------------------------------
 
 def test_get_visual_summary(analyzer):
     """Test visual summary generation."""
@@ -102,115 +290,3 @@ def test_get_visual_summary_empty(analyzer):
     assert summary['max_change'] == 0
     assert summary['min_change'] == 0
     assert summary['scene_changes'] == 0
-
-
-def test_analyze_all_frames(analyzer):
-    """Test analyzing all frame pairs."""
-    frames = [
-        Frame(id=1, video_id=1, timestamp=0, file_path="/tmp/frame1.jpg"),
-        Frame(id=2, video_id=1, timestamp=120, file_path="/tmp/frame2.jpg"),
-        Frame(id=3, video_id=1, timestamp=240, file_path="/tmp/frame3.jpg"),
-    ]
-
-    results = analyzer.analyze_all_frames(frames)
-
-    # Should analyze 2 pairs (1-2 and 2-3)
-    assert len(results) == 2
-
-    # Each result should have frame, score, and description
-    for frame, score, description in results:
-        assert isinstance(frame, Frame)
-        assert 0 <= score <= 1
-        assert isinstance(description, str)
-
-
-def test_analyze_all_frames_single(analyzer):
-    """Test analyzing with single frame."""
-    frames = [
-        Frame(id=1, video_id=1, timestamp=0, file_path="/tmp/frame1.jpg"),
-    ]
-
-    results = analyzer.analyze_all_frames(frames)
-
-    # Should return empty list for single frame
-    assert len(results) == 0
-
-
-@patch('src.video_to_chapters.visual_analyzer.Image')
-def test_analyze_frame_pair_with_api(mock_image, analyzer):
-    """Test frame analysis with mocked Gemini client."""
-    # Inject a fake Gemini client returning a structured response
-    analyzer.use_mock = False
-    analyzer.client = MagicMock()
-    analyzer.client.generate_structured.return_value = FrameComparison(
-        change_score=0.6, description="Scene transition detected"
-    )
-
-    # Mock image loading
-    mock_image.open.return_value = MagicMock()
-
-    # Create test frames
-    frame1 = Frame(id=1, video_id=1, timestamp=0, file_path="/tmp/frame1.jpg")
-    frame2 = Frame(id=2, video_id=1, timestamp=120, file_path="/tmp/frame2.jpg")
-
-    # Mock database session
-    mock_session = MagicMock()
-    mock_frame = MagicMock()
-    mock_session.query().filter_by().first.return_value = mock_frame
-    analyzer.db.__enter__.return_value = mock_session
-
-    # Analyze frames
-    score, description = analyzer.analyze_frame_pair(frame1, frame2)
-
-    # Verify results
-    assert score == 0.6
-    assert description == "Scene transition detected"
-
-    # Verify API was called
-    analyzer.client.generate_structured.assert_called_once()
-
-    # Verify database update
-    assert mock_frame.visual_change_score == 0.6
-    assert mock_frame.visual_change_description == "Scene transition detected"
-
-
-@patch('src.video_to_chapters.visual_analyzer.Image')
-def test_analyze_frame_pair_api_failure_raises(mock_image, analyzer):
-    """API failures surface as errors instead of fabricated scores."""
-    analyzer.use_mock = False
-    analyzer.client = MagicMock()
-    analyzer.client.generate_structured.side_effect = GeminiError("boom")
-    mock_image.open.return_value = MagicMock()
-
-    frame1 = Frame(id=1, video_id=1, timestamp=0, file_path="/tmp/frame1.jpg")
-    frame2 = Frame(id=2, video_id=1, timestamp=120, file_path="/tmp/frame2.jpg")
-
-    with pytest.raises(VisualAnalysisError):
-        analyzer.analyze_frame_pair(frame1, frame2)
-
-    # The frame must not be updated with fake data
-    assert frame2.visual_change_score is None
-
-
-@patch('src.video_to_chapters.visual_analyzer.Image')
-def test_analyze_all_frames_skips_failures(mock_image, analyzer):
-    """A failing pair is skipped and the rest are still analyzed."""
-    analyzer.use_mock = False
-    analyzer.client = MagicMock()
-    analyzer.client.generate_structured.side_effect = [
-        GeminiError("boom"),
-        FrameComparison(change_score=0.4, description="ok"),
-    ]
-    mock_image.open.return_value = MagicMock()
-    analyzer.db.__enter__.return_value = MagicMock()
-
-    frames = [
-        Frame(id=1, video_id=1, timestamp=0, file_path="/tmp/frame1.jpg"),
-        Frame(id=2, video_id=1, timestamp=120, file_path="/tmp/frame2.jpg"),
-        Frame(id=3, video_id=1, timestamp=240, file_path="/tmp/frame3.jpg"),
-    ]
-
-    results = analyzer.analyze_all_frames(frames)
-
-    assert len(results) == 1
-    assert results[0][1] == 0.4

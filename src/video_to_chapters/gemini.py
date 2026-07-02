@@ -12,12 +12,9 @@ from pydantic import BaseModel, Field
 from .config import config
 
 
-class FrameComparison(BaseModel):
-    """Structured response for comparing two consecutive video frames."""
+class FrameChangeDescription(BaseModel):
+    """Structured response describing the visual change between two frames."""
 
-    change_score: float = Field(
-        ge=0.0, le=1.0, description="Visual change between frames, 0.0 (identical) to 1.0 (completely different scene)"
-    )
     description: str = Field(description="Brief description of the visual changes between the frames")
 
 
