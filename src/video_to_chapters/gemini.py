@@ -1,7 +1,8 @@
 """Shared Gemini client with structured output and retry handling."""
 
 import time
-from typing import Any, Sequence, TypeVar
+from collections.abc import Sequence
+from typing import Any, TypeVar
 
 from google import genai
 from google.genai import errors as genai_errors
@@ -98,4 +99,6 @@ class GeminiClient:
                 if attempt < self.max_retries:
                     time.sleep(self.initial_backoff_seconds * (2 ** (attempt - 1)))
 
-        raise GeminiError(f"Gemini request failed after {self.max_retries} attempts: {last_error}") from last_error
+        raise GeminiError(
+            f"Gemini request failed after {self.max_retries} attempts: {last_error}"
+        ) from last_error

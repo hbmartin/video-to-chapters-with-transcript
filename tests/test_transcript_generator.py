@@ -1,7 +1,6 @@
 """Tests for transcript generator business logic."""
 
 import json
-import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock, Mock
 
@@ -11,7 +10,6 @@ from src.video_to_chapters.models import Database, Transcript
 from src.video_to_chapters.transcript_generator import (
     WORDS_PER_SECOND,
     TranscriptGenerator,
-    TranscriptSegment,
 )
 
 
@@ -33,24 +31,24 @@ def generator(mock_database):
 def _write_transcript(tmp_path: Path, data: dict) -> Transcript:
     path = tmp_path / "transcript.json"
     path.write_text(json.dumps(data))
-    return Transcript(id=1, video_id=1, file_path=str(path), text=data.get('text', ''))
+    return Transcript(id=1, video_id=1, file_path=str(path), text=data.get("text", ""))
 
 
 def test_segments_short_text_without_word_timing(generator, tmp_path):
     """Short texts must not crash the words-per-segment math (was ZeroDivisionError)."""
-    transcript = _write_transcript(tmp_path, {'text': 'Just a few words here', 'words': []})
+    transcript = _write_transcript(tmp_path, {"text": "Just a few words here", "words": []})
 
     segments = generator.get_transcript_segments(transcript, interval_seconds=120)
 
     assert len(segments) == 1
-    assert segments[0].text == 'Just a few words here'
+    assert segments[0].text == "Just a few words here"
     assert segments[0].start_time == 0
     assert segments[0].end_time == pytest.approx(5 / WORDS_PER_SECOND)
 
 
 def test_segments_empty_text_without_word_timing(generator, tmp_path):
     """Empty transcripts return no segments instead of crashing."""
-    transcript = _write_transcript(tmp_path, {'text': '', 'words': []})
+    transcript = _write_transcript(tmp_path, {"text": "", "words": []})
 
     assert generator.get_transcript_segments(transcript) == []
 
@@ -58,14 +56,14 @@ def test_segments_empty_text_without_word_timing(generator, tmp_path):
 def test_segments_long_text_without_word_timing(generator, tmp_path):
     """Long texts are chunked with monotonically increasing estimated times."""
     n_words = 1000
-    text = ' '.join(f'word{i}' for i in range(n_words))
-    transcript = _write_transcript(tmp_path, {'text': text, 'words': []})
+    text = " ".join(f"word{i}" for i in range(n_words))
+    transcript = _write_transcript(tmp_path, {"text": text, "words": []})
 
     segments = generator.get_transcript_segments(transcript, interval_seconds=60)
 
     words_per_segment = int(60 * WORDS_PER_SECOND)
     assert len(segments) == -(-n_words // words_per_segment)  # ceil division
-    for prev, curr in zip(segments, segments[1:]):
+    for prev, curr in zip(segments, segments[1:], strict=False):
         assert curr.start_time == prev.end_time
         assert curr.end_time > curr.start_time
     # All words preserved
@@ -76,10 +74,10 @@ def test_segments_long_text_without_word_timing(generator, tmp_path):
 def test_segments_with_word_timing(generator, tmp_path):
     """Word-level timing groups words into interval-sized segments."""
     words = [
-        {'text': f'w{i}', 'start': i * 1000, 'end': i * 1000 + 500}
+        {"text": f"w{i}", "start": i * 1000, "end": i * 1000 + 500}
         for i in range(0, 300, 10)  # words at 0s, 10s, ... 290s
     ]
-    transcript = _write_transcript(tmp_path, {'text': 'irrelevant', 'words': words})
+    transcript = _write_transcript(tmp_path, {"text": "irrelevant", "words": words})
 
     segments = generator.get_transcript_segments(transcript, interval_seconds=120)
 
@@ -92,14 +90,14 @@ def test_segments_with_word_timing(generator, tmp_path):
 def test_get_transcript_at_time(generator, tmp_path):
     """Words are filtered to the requested time range."""
     words = [
-        {'text': 'early', 'start': 1_000, 'end': 2_000},
-        {'text': 'middle', 'start': 60_000, 'end': 61_000},
-        {'text': 'late', 'start': 200_000, 'end': 201_000},
+        {"text": "early", "start": 1_000, "end": 2_000},
+        {"text": "middle", "start": 60_000, "end": 61_000},
+        {"text": "late", "start": 200_000, "end": 201_000},
     ]
-    transcript = _write_transcript(tmp_path, {'text': 'early middle late', 'words': words})
+    transcript = _write_transcript(tmp_path, {"text": "early middle late", "words": words})
 
-    assert generator.get_transcript_at_time(transcript, 50, 100) == 'middle'
-    assert generator.get_transcript_at_time(transcript, 0, 300) == 'early middle late'
+    assert generator.get_transcript_at_time(transcript, 50, 100) == "middle"
+    assert generator.get_transcript_at_time(transcript, 0, 300) == "early middle late"
 
 
 def test_extract_audio_uses_unique_temp_files(generator, monkeypatch):
@@ -110,16 +108,16 @@ def test_extract_audio_uses_unique_temp_files(generator, monkeypatch):
         captured_paths.append(Path(cmd[-1]))
         return MagicMock(returncode=0)
 
-    monkeypatch.setattr('src.video_to_chapters.transcript_generator.subprocess.run', fake_run)
+    monkeypatch.setattr("src.video_to_chapters.transcript_generator.subprocess.run", fake_run)
 
-    video = Path('/tmp/myvideo.mp4')
+    video = Path("/tmp/myvideo.mp4")
     path1 = generator.extract_audio(video)
     path2 = generator.extract_audio(video)
 
     try:
         assert path1 != path2
-        assert path1.suffix == '.wav'
-        assert 'myvideo' in path1.name
+        assert path1.suffix == ".wav"
+        assert "myvideo" in path1.name
     finally:
         for p in (path1, path2):
             if p:
@@ -129,34 +127,30 @@ def test_extract_audio_uses_unique_temp_files(generator, monkeypatch):
 def test_get_speaker_transcript_at_time(generator, tmp_path):
     """Diarized utterances are formatted with speaker labels for a time range."""
     utterances = [
-        {'text': 'Hello there.', 'start': 0, 'end': 5_000, 'speaker': 'A'},
-        {'text': 'Hi, thanks for having me.', 'start': 5_000, 'end': 10_000, 'speaker': 'B'},
-        {'text': 'Later remark.', 'start': 500_000, 'end': 505_000, 'speaker': 'A'},
+        {"text": "Hello there.", "start": 0, "end": 5_000, "speaker": "A"},
+        {"text": "Hi, thanks for having me.", "start": 5_000, "end": 10_000, "speaker": "B"},
+        {"text": "Later remark.", "start": 500_000, "end": 505_000, "speaker": "A"},
     ]
-    transcript = _write_transcript(
-        tmp_path, {'text': 'full text', 'words': [], 'utterances': utterances}
-    )
+    transcript = _write_transcript(tmp_path, {"text": "full text", "words": [], "utterances": utterances})
 
     labeled = generator.get_speaker_transcript_at_time(transcript, 0, 60)
 
-    assert 'Speaker A: Hello there.' in labeled
-    assert 'Speaker B: Hi, thanks for having me.' in labeled
-    assert 'Later remark' not in labeled
+    assert "Speaker A: Hello there." in labeled
+    assert "Speaker B: Hi, thanks for having me." in labeled
+    assert "Later remark" not in labeled
 
 
 def test_get_speaker_transcript_empty_without_utterances(generator, tmp_path):
     """No utterances -> empty string so callers can fall back to plain text."""
-    transcript = _write_transcript(tmp_path, {'text': 'full text', 'words': []})
+    transcript = _write_transcript(tmp_path, {"text": "full text", "words": []})
 
-    assert generator.get_speaker_transcript_at_time(transcript, 0, 60) == ''
+    assert generator.get_speaker_transcript_at_time(transcript, 0, 60) == ""
 
 
 def test_get_auto_chapters(generator, tmp_path):
     """AssemblyAI auto-chapters are read back from the transcript JSON."""
-    auto = [{'headline': 'Intro', 'summary': 'The intro.', 'gist': 'intro', 'start': 0, 'end': 60_000}]
-    transcript = _write_transcript(
-        tmp_path, {'text': 't', 'words': [], 'auto_chapters': auto}
-    )
+    auto = [{"headline": "Intro", "summary": "The intro.", "gist": "intro", "start": 0, "end": 60_000}]
+    transcript = _write_transcript(tmp_path, {"text": "t", "words": [], "auto_chapters": auto})
 
     assert generator.get_auto_chapters(transcript) == auto
 

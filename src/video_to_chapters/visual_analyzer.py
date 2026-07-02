@@ -5,8 +5,9 @@ adjacent frame pair. Gemini is only called to *describe* the frames around
 detected scene boundaries, and those calls run in parallel.
 """
 
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any
 
 from loguru import logger
 from PIL import Image
@@ -37,8 +38,8 @@ class VisualAnalyzer:
     def __init__(
         self,
         database: Database,
-        use_mock: Optional[bool] = None,
-        max_workers: Optional[int] = None,
+        use_mock: bool | None = None,
+        max_workers: int | None = None,
     ):
         """Initialize visual analyzer.
 
@@ -53,7 +54,7 @@ class VisualAnalyzer:
         self.use_mock = config.mock_mode if use_mock is None else use_mock
         self.max_workers = max_workers or config.gemini_max_workers
         self.detector = SceneDetector()
-        self.client: Optional[GeminiClient] = None
+        self.client: GeminiClient | None = None
         if not self.use_mock:
             self.client = GeminiClient()
 
@@ -67,13 +68,13 @@ class VisualAnalyzer:
         time_diff = abs(frame2.timestamp - frame1.timestamp)
         return max(0.0, min(1.0, time_diff / 600))
 
-    def score_all_frames(self, frames: List[Frame]) -> None:
+    def score_all_frames(self, frames: list[Frame]) -> None:
         """Compute local change scores for all adjacent pairs missing one.
 
         Uses SSIM + histogram comparison - free and local, so it scales to
         fine-grained frame sampling without any API cost.
         """
-        for prev_frame, curr_frame in zip(frames, frames[1:]):
+        for prev_frame, curr_frame in zip(frames, frames[1:], strict=False):
             if curr_frame.visual_change_score is not None:
                 continue
 
@@ -83,9 +84,7 @@ class VisualAnalyzer:
                 if self.use_mock:
                     score = self.score_frame_pair_mock(prev_frame, curr_frame)
                 else:
-                    logger.error(
-                        f"Could not score frames at {prev_frame.timestamp}s/{curr_frame.timestamp}s"
-                    )
+                    logger.error(f"Could not score frames at {prev_frame.timestamp}s/{curr_frame.timestamp}s")
                     continue
 
             self._save_score(curr_frame, score)
@@ -118,9 +117,9 @@ class VisualAnalyzer:
 
     def describe_boundaries(
         self,
-        frames: List[Frame],
-        threshold: Optional[float] = None,
-        on_progress: Optional[Callable[[int, int], None]] = None,
+        frames: list[Frame],
+        threshold: float | None = None,
+        on_progress: Callable[[int, int], None] | None = None,
     ) -> int:
         """Describe scene changes at boundary frames using Gemini, in parallel.
 
@@ -135,7 +134,7 @@ class VisualAnalyzer:
 
         pairs = [
             (prev_frame, curr_frame)
-            for prev_frame, curr_frame in zip(frames, frames[1:])
+            for prev_frame, curr_frame in zip(frames, frames[1:], strict=False)
             if curr_frame.visual_change_score is not None
             and curr_frame.visual_change_score >= threshold
             and not curr_frame.visual_change_description
@@ -144,7 +143,7 @@ class VisualAnalyzer:
             return 0
 
         logger.info(f"Describing {len(pairs)} scene boundaries with Gemini ({self.max_workers} workers)")
-        descriptions: Dict[int, Tuple[Frame, str]] = {}
+        descriptions: dict[int, tuple[Frame, str]] = {}
         failures = 0
 
         # API calls run in parallel; database writes happen afterwards on this
@@ -179,9 +178,9 @@ class VisualAnalyzer:
 
     def analyze_all_frames(
         self,
-        frames: List[Frame],
-        on_progress: Optional[Callable[[int, int], None]] = None,
-    ) -> List[Tuple[Frame, float, str]]:
+        frames: list[Frame],
+        on_progress: Callable[[int, int], None] | None = None,
+    ) -> list[tuple[Frame, float, str]]:
         """Score all frame pairs locally, then describe boundary frames with Gemini."""
         if len(frames) < 2:
             logger.warning("Need at least 2 frames for analysis")
@@ -196,7 +195,7 @@ class VisualAnalyzer:
             if f.visual_change_score is not None
         ]
 
-    def detect_scene_boundaries(self, frames: List[Frame], threshold: Optional[float] = None) -> List[Frame]:
+    def detect_scene_boundaries(self, frames: list[Frame], threshold: float | None = None) -> list[Frame]:
         """Detect scene boundaries based on local visual change scores."""
         if threshold is None:
             threshold = config.visual_change_threshold
@@ -234,27 +233,27 @@ class VisualAnalyzer:
                 session.commit()
         frame.visual_change_description = description
 
-    def get_visual_summary(self, frames: List[Frame]) -> Dict[str, Any]:
+    def get_visual_summary(self, frames: list[Frame]) -> dict[str, Any]:
         """Get summary statistics of visual changes."""
         scores = [f.visual_change_score for f in frames if f.visual_change_score is not None]
 
         if not scores:
             return {
-                'total_frames': len(frames),
-                'analyzed_frames': 0,
-                'average_change': 0,
-                'max_change': 0,
-                'min_change': 0,
-                'scene_changes': 0
+                "total_frames": len(frames),
+                "analyzed_frames": 0,
+                "average_change": 0,
+                "max_change": 0,
+                "min_change": 0,
+                "scene_changes": 0,
             }
 
         scene_changes = sum(1 for s in scores if s >= config.visual_change_threshold)
 
         return {
-            'total_frames': len(frames),
-            'analyzed_frames': len(scores),
-            'average_change': sum(scores) / len(scores),
-            'max_change': max(scores),
-            'min_change': min(scores),
-            'scene_changes': scene_changes
+            "total_frames": len(frames),
+            "analyzed_frames": len(scores),
+            "average_change": sum(scores) / len(scores),
+            "max_change": max(scores),
+            "min_change": min(scores),
+            "scene_changes": scene_changes,
         }

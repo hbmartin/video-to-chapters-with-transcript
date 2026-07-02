@@ -8,7 +8,6 @@ requires-python = ">=3.13"
 dependencies = [
     "assemblyai>=0.44.3",
     "loguru>=0.7.3",
-    "opencv-python>=4.10.0",
     "pillow>=11.0.0",
     "click>=8.1.7",
     "sqlalchemy>=2.0.36",
@@ -16,6 +15,7 @@ dependencies = [
     "scikit-image>=0.24.0",
     "google-genai>=1.0.0",
     "rich>=13.0.0",
+    "opencv-python-headless>=4.10.0",
 ]
 
 [project.scripts]
@@ -23,8 +23,8 @@ video-to-chapters = "video_to_chapters.cli:main"
 
 [dependency-groups]
 dev = [
-    "black>=25.9.0",
     "pytest>=8.4.2",
+    "ruff>=0.8.0",
 ]
 
 [build-system]
@@ -33,3 +33,22 @@ build-backend = "uv_build"
 
 [tool.uv.build-backend]
 module-name = "video_to_chapters"
+
+[tool.ruff]
+line-length = 110
+target-version = "py313"
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle errors
+    "W",   # pycodestyle warnings
+    "F",   # pyflakes
+    "I",   # isort
+    "UP",  # pyupgrade
+    "B",   # flake8-bugbear
+    "SIM", # flake8-simplify
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests use fixtures/asserts patterns that trip SIM rules pointlessly
+"tests/*" = ["SIM117"]

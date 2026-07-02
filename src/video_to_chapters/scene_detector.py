@@ -6,7 +6,6 @@ the changes at detected boundaries - not to find them.
 """
 
 from pathlib import Path
-from typing import Optional
 
 import cv2
 import numpy as np
@@ -24,7 +23,7 @@ _HISTOGRAM_WEIGHT = 0.5
 class SceneDetector:
     """Score visual change between consecutive frames using local image metrics."""
 
-    def _load_grayscale(self, path: Path) -> Optional[np.ndarray]:
+    def _load_grayscale(self, path: Path) -> np.ndarray | None:
         """Load an image as a downscaled grayscale array."""
         img = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
         if img is None:
@@ -51,7 +50,7 @@ class SceneDetector:
         # SSIM is in [-1, 1]; treat anything <= 0 as a complete change
         return float(np.clip(1.0 - similarity, 0.0, 1.0))
 
-    def score_pair(self, path1: Path, path2: Path) -> Optional[float]:
+    def score_pair(self, path1: Path, path2: Path) -> float | None:
         """Score visual change between two frame images.
 
         Returns a change score from 0.0 (identical) to 1.0 (completely
@@ -62,8 +61,7 @@ class SceneDetector:
         if img1 is None or img2 is None:
             return None
 
-        change = (
-            _SSIM_WEIGHT * self._ssim_change(img1, img2)
-            + _HISTOGRAM_WEIGHT * self._histogram_change(img1, img2)
+        change = _SSIM_WEIGHT * self._ssim_change(img1, img2) + _HISTOGRAM_WEIGHT * self._histogram_change(
+            img1, img2
         )
         return float(np.clip(change, 0.0, 1.0))

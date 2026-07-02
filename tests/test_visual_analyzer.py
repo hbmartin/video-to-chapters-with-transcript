@@ -1,8 +1,9 @@
 """Tests for visual analyzer and local scene detection."""
 
+from unittest.mock import MagicMock, Mock, patch
+
 import numpy as np
 import pytest
-from unittest.mock import Mock, patch, MagicMock
 
 from src.video_to_chapters.gemini import FrameChangeDescription, GeminiError
 from src.video_to_chapters.models import Database, Frame
@@ -38,6 +39,7 @@ def _write_image(path, value):
 # SceneDetector (local scoring)
 # ----------------------------------------------------------------------
 
+
 def test_scene_detector_identical_images(tmp_path):
     """Identical frames score near zero change."""
     path1 = _write_image(tmp_path / "a.png", 128)
@@ -70,6 +72,7 @@ def test_scene_detector_unreadable_image(tmp_path):
 # ----------------------------------------------------------------------
 # VisualAnalyzer scoring
 # ----------------------------------------------------------------------
+
 
 def test_score_all_frames_local(mock_database, tmp_path):
     """Local scoring fills in scores without any API client."""
@@ -109,16 +112,15 @@ def test_detect_scene_boundaries(analyzer):
     """Test scene boundary detection."""
     # Create test frames with scores
     frames = [
-        Frame(id=1, video_id=1, timestamp=0, file_path="/tmp/frame1.jpg",
-              visual_change_score=None),
-        Frame(id=2, video_id=1, timestamp=120, file_path="/tmp/frame2.jpg",
-              visual_change_score=0.3),
-        Frame(id=3, video_id=1, timestamp=240, file_path="/tmp/frame3.jpg",
-              visual_change_score=0.7),  # Above threshold
-        Frame(id=4, video_id=1, timestamp=360, file_path="/tmp/frame4.jpg",
-              visual_change_score=0.2),
-        Frame(id=5, video_id=1, timestamp=480, file_path="/tmp/frame5.jpg",
-              visual_change_score=0.8),  # Above threshold
+        Frame(id=1, video_id=1, timestamp=0, file_path="/tmp/frame1.jpg", visual_change_score=None),
+        Frame(id=2, video_id=1, timestamp=120, file_path="/tmp/frame2.jpg", visual_change_score=0.3),
+        Frame(
+            id=3, video_id=1, timestamp=240, file_path="/tmp/frame3.jpg", visual_change_score=0.7
+        ),  # Above threshold
+        Frame(id=4, video_id=1, timestamp=360, file_path="/tmp/frame4.jpg", visual_change_score=0.2),
+        Frame(
+            id=5, video_id=1, timestamp=480, file_path="/tmp/frame5.jpg", visual_change_score=0.8
+        ),  # Above threshold
     ]
 
     # Detect boundaries with threshold of 0.5
@@ -134,7 +136,8 @@ def test_detect_scene_boundaries(analyzer):
 # Gemini boundary descriptions
 # ----------------------------------------------------------------------
 
-@patch('src.video_to_chapters.visual_analyzer.Image')
+
+@patch("src.video_to_chapters.visual_analyzer.Image")
 def test_describe_frame_pair_with_api(mock_image, analyzer):
     """Frame descriptions come from the structured Gemini response."""
     analyzer.use_mock = False
@@ -153,7 +156,7 @@ def test_describe_frame_pair_with_api(mock_image, analyzer):
     analyzer.client.generate_structured.assert_called_once()
 
 
-@patch('src.video_to_chapters.visual_analyzer.Image')
+@patch("src.video_to_chapters.visual_analyzer.Image")
 def test_describe_frame_pair_api_failure_raises(mock_image, analyzer):
     """API failures surface as errors instead of fabricated descriptions."""
     analyzer.use_mock = False
@@ -168,7 +171,7 @@ def test_describe_frame_pair_api_failure_raises(mock_image, analyzer):
         analyzer.describe_frame_pair(frame1, frame2)
 
 
-@patch('src.video_to_chapters.visual_analyzer.Image')
+@patch("src.video_to_chapters.visual_analyzer.Image")
 def test_describe_boundaries_skips_failures(mock_image, analyzer):
     """A failed description is skipped; the boundary itself is unaffected."""
     analyzer.use_mock = False
@@ -180,8 +183,7 @@ def test_describe_boundaries_skips_failures(mock_image, analyzer):
 
     frames = [
         Frame(id=1, video_id=1, timestamp=0, file_path="/tmp/f1.jpg"),
-        Frame(id=2, video_id=1, timestamp=120, file_path="/tmp/f2.jpg",
-              visual_change_score=0.9),
+        Frame(id=2, video_id=1, timestamp=120, file_path="/tmp/f2.jpg", visual_change_score=0.9),
     ]
 
     described = analyzer.describe_boundaries(frames, threshold=0.5)
@@ -201,13 +203,11 @@ def test_describe_boundaries_only_calls_api_for_boundaries(analyzer):
 
     frames = [
         Frame(id=1, video_id=1, timestamp=0, file_path="/tmp/f1.jpg"),
-        Frame(id=2, video_id=1, timestamp=30, file_path="/tmp/f2.jpg",
-              visual_change_score=0.1),
-        Frame(id=3, video_id=1, timestamp=60, file_path="/tmp/f3.jpg",
-              visual_change_score=0.2),
+        Frame(id=2, video_id=1, timestamp=30, file_path="/tmp/f2.jpg", visual_change_score=0.1),
+        Frame(id=3, video_id=1, timestamp=60, file_path="/tmp/f3.jpg", visual_change_score=0.2),
     ]
 
-    with patch('src.video_to_chapters.visual_analyzer.Image'):
+    with patch("src.video_to_chapters.visual_analyzer.Image"):
         described = analyzer.describe_boundaries(frames, threshold=0.5)
 
     assert described == 0
@@ -249,44 +249,39 @@ def test_analyze_all_frames_single(analyzer):
 # Summary statistics
 # ----------------------------------------------------------------------
 
+
 def test_get_visual_summary(analyzer):
     """Test visual summary generation."""
     # Test with analyzed frames
     frames = [
-        Frame(id=1, video_id=1, timestamp=0, file_path="/tmp/frame1.jpg",
-              visual_change_score=None),
-        Frame(id=2, video_id=1, timestamp=120, file_path="/tmp/frame2.jpg",
-              visual_change_score=0.3),
-        Frame(id=3, video_id=1, timestamp=240, file_path="/tmp/frame3.jpg",
-              visual_change_score=0.7),
-        Frame(id=4, video_id=1, timestamp=360, file_path="/tmp/frame4.jpg",
-              visual_change_score=0.2),
+        Frame(id=1, video_id=1, timestamp=0, file_path="/tmp/frame1.jpg", visual_change_score=None),
+        Frame(id=2, video_id=1, timestamp=120, file_path="/tmp/frame2.jpg", visual_change_score=0.3),
+        Frame(id=3, video_id=1, timestamp=240, file_path="/tmp/frame3.jpg", visual_change_score=0.7),
+        Frame(id=4, video_id=1, timestamp=360, file_path="/tmp/frame4.jpg", visual_change_score=0.2),
     ]
 
     summary = analyzer.get_visual_summary(frames)
 
-    assert summary['total_frames'] == 4
-    assert summary['analyzed_frames'] == 3  # One frame has None score
-    assert summary['average_change'] == pytest.approx(0.4, 0.01)  # (0.3+0.7+0.2)/3
-    assert summary['max_change'] == 0.7
-    assert summary['min_change'] == 0.2
-    assert summary['scene_changes'] == 1  # One frame above 0.5 threshold
+    assert summary["total_frames"] == 4
+    assert summary["analyzed_frames"] == 3  # One frame has None score
+    assert summary["average_change"] == pytest.approx(0.4, 0.01)  # (0.3+0.7+0.2)/3
+    assert summary["max_change"] == 0.7
+    assert summary["min_change"] == 0.2
+    assert summary["scene_changes"] == 1  # One frame above 0.5 threshold
 
 
 def test_get_visual_summary_empty(analyzer):
     """Test visual summary with no analyzed frames."""
     frames = [
-        Frame(id=1, video_id=1, timestamp=0, file_path="/tmp/frame1.jpg",
-              visual_change_score=None),
-        Frame(id=2, video_id=1, timestamp=120, file_path="/tmp/frame2.jpg",
-              visual_change_score=None),
+        Frame(id=1, video_id=1, timestamp=0, file_path="/tmp/frame1.jpg", visual_change_score=None),
+        Frame(id=2, video_id=1, timestamp=120, file_path="/tmp/frame2.jpg", visual_change_score=None),
     ]
 
     summary = analyzer.get_visual_summary(frames)
 
-    assert summary['total_frames'] == 2
-    assert summary['analyzed_frames'] == 0
-    assert summary['average_change'] == 0
-    assert summary['max_change'] == 0
-    assert summary['min_change'] == 0
-    assert summary['scene_changes'] == 0
+    assert summary["total_frames"] == 2
+    assert summary["analyzed_frames"] == 0
+    assert summary["average_change"] == 0
+    assert summary["max_change"] == 0
+    assert summary["min_change"] == 0
+    assert summary["scene_changes"] == 0

@@ -3,16 +3,17 @@
 import os
 import subprocess
 from pathlib import Path
-from typing import Optional, Dict, Any
+from typing import Any
+
 from loguru import logger
-from .models import Video, Database
-from .config import config
+
+from .models import Database, Video
 
 
 class VideoIngestion:
     """Handle video file ingestion and validation."""
 
-    SUPPORTED_FORMATS = ['.mp4', '.avi', '.mov', '.mkv', '.webm']
+    SUPPORTED_FORMATS = [".mp4", ".avi", ".mov", ".mkv", ".webm"]
 
     def __init__(self, database: Database):
         """Initialize video ingestion handler."""
@@ -39,38 +40,41 @@ class VideoIngestion:
         logger.info(f"File validation successful: {file_path}")
         return True
 
-    def get_video_metadata(self, file_path: Path) -> Optional[Dict[str, Any]]:
+    def get_video_metadata(self, file_path: Path) -> dict[str, Any] | None:
         """Extract video metadata using ffprobe."""
         try:
             cmd = [
-                'ffprobe',
-                '-v', 'quiet',
-                '-print_format', 'json',
-                '-show_format',
-                '-show_streams',
-                str(file_path)
+                "ffprobe",
+                "-v",
+                "quiet",
+                "-print_format",
+                "json",
+                "-show_format",
+                "-show_streams",
+                str(file_path),
             ]
 
             result = subprocess.run(cmd, capture_output=True, text=True, check=True)
             import json
+
             metadata = json.loads(result.stdout)
 
             # Extract duration
-            duration = float(metadata.get('format', {}).get('duration', 0))
+            duration = float(metadata.get("format", {}).get("duration", 0))
 
             # Find video stream
             video_stream = None
-            for stream in metadata.get('streams', []):
-                if stream['codec_type'] == 'video':
+            for stream in metadata.get("streams", []):
+                if stream["codec_type"] == "video":
                     video_stream = stream
                     break
 
             return {
-                'duration': duration,
-                'width': int(video_stream.get('width', 0)) if video_stream else 0,
-                'height': int(video_stream.get('height', 0)) if video_stream else 0,
-                'fps': eval(video_stream.get('r_frame_rate', '0/1')) if video_stream else 0,
-                'codec': video_stream.get('codec_name', 'unknown') if video_stream else 'unknown'
+                "duration": duration,
+                "width": int(video_stream.get("width", 0)) if video_stream else 0,
+                "height": int(video_stream.get("height", 0)) if video_stream else 0,
+                "fps": eval(video_stream.get("r_frame_rate", "0/1")) if video_stream else 0,
+                "codec": video_stream.get("codec_name", "unknown") if video_stream else "unknown",
             }
 
         except subprocess.CalledProcessError as e:
@@ -92,7 +96,7 @@ class VideoIngestion:
         finally:
             cap.release()
 
-    def ingest_video(self, file_path: str) -> Optional[Video]:
+    def ingest_video(self, file_path: str) -> Video | None:
         """Ingest a video file and save to database."""
         file_path = Path(file_path).resolve()
 
@@ -104,7 +108,7 @@ class VideoIngestion:
         metadata = self.get_video_metadata(file_path)
         if not metadata:
             logger.warning("Could not extract video metadata with ffprobe, trying OpenCV")
-            metadata = {'duration': self._get_duration_opencv(file_path)}
+            metadata = {"duration": self._get_duration_opencv(file_path)}
 
         # Check if video already exists in database
         existing_id = None
@@ -121,11 +125,7 @@ class VideoIngestion:
 
         # Create new video record
         with self.db as session:
-            video = Video(
-                file_path=str(file_path),
-                file_name=file_path.name,
-                duration=metadata['duration']
-            )
+            video = Video(file_path=str(file_path), file_name=file_path.name, duration=metadata["duration"])
 
             session.add(video)
             session.commit()
@@ -136,7 +136,7 @@ class VideoIngestion:
 
             logger.success(f"Video ingested successfully: {file_path}")
             logger.info(f"Duration: {metadata['duration']:.2f} seconds")
-            if metadata.get('width'):
+            if metadata.get("width"):
                 logger.info(f"Resolution: {metadata['width']}x{metadata['height']}")
                 logger.info(f"FPS: {metadata['fps']:.2f}")
 
@@ -144,12 +144,12 @@ class VideoIngestion:
         with self.db as session:
             return session.query(Video).filter_by(id=video_id).first()
 
-    def get_video_by_id(self, video_id: int) -> Optional[Video]:
+    def get_video_by_id(self, video_id: int) -> Video | None:
         """Get video by ID from database."""
         with self.db as session:
             return session.query(Video).filter_by(id=video_id).first()
 
-    def get_video_by_path(self, file_path: str) -> Optional[Video]:
+    def get_video_by_path(self, file_path: str) -> Video | None:
         """Get video by file path from database."""
         with self.db as session:
             return session.query(Video).filter_by(file_path=str(Path(file_path).resolve())).first()
