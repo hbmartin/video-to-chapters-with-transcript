@@ -46,9 +46,11 @@ def process_video(args):
             return 1
         video_id = video.id
 
+    use_mock = args.mock or config.mock_mode
+
     # Step 2: Generate transcript
     logger.info("Generating transcript...")
-    transcript_gen = TranscriptGenerator(db)
+    transcript_gen = TranscriptGenerator(db, use_mock=use_mock)
     transcript = transcript_gen.generate_transcript(video_id)
     if not transcript:
         logger.warning("Failed to generate transcript, continuing without it")
@@ -63,7 +65,6 @@ def process_video(args):
 
     # Step 4: Analyze visual changes
     logger.info("Analyzing visual changes...")
-    use_mock = args.mock or config.mock_mode
     try:
         analyzer = VisualAnalyzer(db, use_mock=use_mock)
     except GeminiError as e:

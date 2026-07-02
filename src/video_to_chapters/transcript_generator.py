@@ -1,13 +1,18 @@
 """Transcript generation module using AssemblyAI."""
 
 import json
-import time
+import os
+import subprocess
+import tempfile
 from pathlib import Path
 from typing import Optional, List, Dict, Any
 import assemblyai as aai
 from loguru import logger
 from .models import Video, Transcript, Database
 from .config import config
+
+# Rough speaking-rate estimate used when word-level timing is unavailable
+WORDS_PER_SECOND = 3.0
 
 
 class TranscriptSegment:
@@ -31,42 +36,62 @@ class TranscriptSegment:
 class TranscriptGenerator:
     """Generate transcripts from video audio using AssemblyAI."""
 
-    def __init__(self, database: Database):
-        """Initialize transcript generator."""
-        self.db = database
-        self.api_key = config.assemblyai_api_key
+    def __init__(self, database: Database, use_mock: Optional[bool] = None):
+        """Initialize transcript generator.
 
-        # Initialize AssemblyAI client
-        if self.api_key:
-            aai.settings.api_key = self.api_key
-            self.transcriber = aai.Transcriber()
-        else:
-            self.transcriber = None
-            logger.warning("AssemblyAI API key not configured")
+        Args:
+            database: Database handle.
+            use_mock: Explicitly generate fake transcripts instead of calling
+                AssemblyAI. Defaults to config.mock_mode. Never enabled implicitly.
+        """
+        self.db = database
+        self.use_mock = config.mock_mode if use_mock is None else use_mock
+        self.api_key = config.assemblyai_api_key
+        self.transcriber: Optional[aai.Transcriber] = None
+
+        if not self.use_mock:
+            if self.api_key:
+                aai.settings.api_key = self.api_key
+                self.transcriber = aai.Transcriber()
+            else:
+                logger.warning(
+                    "ASSEMBLYAI_API_KEY is not configured; transcript generation will fail. "
+                    "Set the key or run with --mock."
+                )
 
     def extract_audio(self, video_path: Path) -> Optional[Path]:
-        """Extract audio from video file using ffmpeg."""
-        audio_path = config.output_dir / "temp_audio.wav"
+        """Extract audio from video file using ffmpeg.
+
+        Writes to a unique temporary file so concurrent runs don't clobber
+        each other. The caller is responsible for deleting the file.
+        """
+        fd, tmp_name = tempfile.mkstemp(suffix=".wav", prefix=f"{video_path.stem}_audio_")
+        os.close(fd)
+        audio_path = Path(tmp_name)
+
+        cmd = [
+            'ffmpeg',
+            '-i', str(video_path),
+            '-vn',  # No video
+            '-acodec', 'pcm_s16le',  # PCM codec
+            '-ar', '16000',  # Sample rate
+            '-ac', '1',  # Mono
+            '-y',  # Overwrite output
+            str(audio_path)
+        ]
 
         try:
-            import subprocess
-            cmd = [
-                'ffmpeg',
-                '-i', str(video_path),
-                '-vn',  # No video
-                '-acodec', 'pcm_s16le',  # PCM codec
-                '-ar', '16000',  # Sample rate
-                '-ac', '1',  # Mono
-                '-y',  # Overwrite output
-                str(audio_path)
-            ]
-
-            result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+            subprocess.run(cmd, capture_output=True, text=True, check=True)
             logger.info(f"Audio extracted to: {audio_path}")
             return audio_path
-
         except subprocess.CalledProcessError as e:
-            logger.error(f"Error extracting audio: {e}")
+            stderr_tail = (e.stderr or "").strip().splitlines()[-3:]
+            logger.error(f"Error extracting audio: {e}: {' | '.join(stderr_tail)}")
+            audio_path.unlink(missing_ok=True)
+            return None
+        except FileNotFoundError:
+            logger.error("ffmpeg not found - install ffmpeg and make sure it is on your PATH")
+            audio_path.unlink(missing_ok=True)
             return None
 
     def generate_transcript_mock(self, video_id: int) -> Optional[Transcript]:
@@ -144,9 +169,16 @@ class TranscriptGenerator:
                 logger.info(f"Transcript already exists for video {video_id}")
                 return existing
 
-        # If no API key, use mock
-        if not self.transcriber:
+        # Fake transcript only on explicit opt-in
+        if self.use_mock:
             return self.generate_transcript_mock(video_id)
+
+        if not self.transcriber:
+            logger.error(
+                "Cannot generate transcript: ASSEMBLYAI_API_KEY is not configured. "
+                "Set the key or run with --mock."
+            )
+            return None
 
         # Extract audio from video
         # Get fresh video instance for file path
@@ -169,19 +201,14 @@ class TranscriptGenerator:
                 language_detection=True
             )
 
-            # Start transcription
+            # transcribe() blocks until the transcript is completed or errored,
+            # so no additional polling is needed
             transcript_response = self.transcriber.transcribe(
                 str(audio_path),
                 config=config_aai
             )
 
-            # Wait for transcription to complete
-            logger.info("Waiting for transcription to complete...")
-            while transcript_response.status not in ['completed', 'error']:
-                time.sleep(5)
-                transcript_response = self.transcriber.get_transcript(transcript_response.id)
-
-            if transcript_response.status == 'error':
+            if transcript_response.status == aai.TranscriptStatus.error:
                 logger.error(f"Transcription failed: {transcript_response.error}")
                 return None
 
@@ -245,16 +272,20 @@ class TranscriptGenerator:
         words = data.get('words', [])
 
         if not words:
-            # Fallback to simple text splitting
+            # No word-level timing: split the text into fixed-size chunks and
+            # estimate timing from an average speaking rate
             text = data.get('text', '')
             words_list = text.split()
-            words_per_segment = len(words_list) // (len(words_list) // (interval_seconds * 3))  # ~3 words per second estimate
+            if not words_list:
+                return []
+
+            words_per_segment = max(1, int(interval_seconds * WORDS_PER_SECOND))
 
             for i in range(0, len(words_list), words_per_segment):
-                segment_text = ' '.join(words_list[i:i+words_per_segment])
-                start_time = i * interval_seconds / words_per_segment
-                end_time = min((i + words_per_segment) * interval_seconds / words_per_segment,
-                             (i + words_per_segment) * interval_seconds / words_per_segment)
+                chunk = words_list[i:i + words_per_segment]
+                segment_text = ' '.join(chunk)
+                start_time = i / WORDS_PER_SECOND
+                end_time = (i + len(chunk)) / WORDS_PER_SECOND
                 segments.append(TranscriptSegment(segment_text, start_time, end_time))
         else:
             # Group words into segments based on timing

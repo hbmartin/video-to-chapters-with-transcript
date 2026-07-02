@@ -1,0 +1,143 @@
+"""Tests for transcript generator business logic."""
+
+import json
+import tempfile
+from pathlib import Path
+from unittest.mock import MagicMock, Mock
+
+import pytest
+
+from src.video_to_chapters.models import Database, Transcript
+from src.video_to_chapters.transcript_generator import (
+    WORDS_PER_SECOND,
+    TranscriptGenerator,
+    TranscriptSegment,
+)
+
+
+@pytest.fixture
+def mock_database():
+    """Create mock database."""
+    db = Mock(spec=Database)
+    db.__enter__ = Mock(return_value=MagicMock())
+    db.__exit__ = Mock(return_value=None)
+    return db
+
+
+@pytest.fixture
+def generator(mock_database):
+    """Transcript generator in explicit mock mode (no API)."""
+    return TranscriptGenerator(mock_database, use_mock=True)
+
+
+def _write_transcript(tmp_path: Path, data: dict) -> Transcript:
+    path = tmp_path / "transcript.json"
+    path.write_text(json.dumps(data))
+    return Transcript(id=1, video_id=1, file_path=str(path), text=data.get('text', ''))
+
+
+def test_segments_short_text_without_word_timing(generator, tmp_path):
+    """Short texts must not crash the words-per-segment math (was ZeroDivisionError)."""
+    transcript = _write_transcript(tmp_path, {'text': 'Just a few words here', 'words': []})
+
+    segments = generator.get_transcript_segments(transcript, interval_seconds=120)
+
+    assert len(segments) == 1
+    assert segments[0].text == 'Just a few words here'
+    assert segments[0].start_time == 0
+    assert segments[0].end_time == pytest.approx(5 / WORDS_PER_SECOND)
+
+
+def test_segments_empty_text_without_word_timing(generator, tmp_path):
+    """Empty transcripts return no segments instead of crashing."""
+    transcript = _write_transcript(tmp_path, {'text': '', 'words': []})
+
+    assert generator.get_transcript_segments(transcript) == []
+
+
+def test_segments_long_text_without_word_timing(generator, tmp_path):
+    """Long texts are chunked with monotonically increasing estimated times."""
+    n_words = 1000
+    text = ' '.join(f'word{i}' for i in range(n_words))
+    transcript = _write_transcript(tmp_path, {'text': text, 'words': []})
+
+    segments = generator.get_transcript_segments(transcript, interval_seconds=60)
+
+    words_per_segment = int(60 * WORDS_PER_SECOND)
+    assert len(segments) == -(-n_words // words_per_segment)  # ceil division
+    for prev, curr in zip(segments, segments[1:]):
+        assert curr.start_time == prev.end_time
+        assert curr.end_time > curr.start_time
+    # All words preserved
+    total_words = sum(len(s.text.split()) for s in segments)
+    assert total_words == n_words
+
+
+def test_segments_with_word_timing(generator, tmp_path):
+    """Word-level timing groups words into interval-sized segments."""
+    words = [
+        {'text': f'w{i}', 'start': i * 1000, 'end': i * 1000 + 500}
+        for i in range(0, 300, 10)  # words at 0s, 10s, ... 290s
+    ]
+    transcript = _write_transcript(tmp_path, {'text': 'irrelevant', 'words': words})
+
+    segments = generator.get_transcript_segments(transcript, interval_seconds=120)
+
+    assert len(segments) == 3  # 0-120, 120-240, 240-290
+    assert segments[0].start_time == 0
+    assert segments[1].start_time == 120
+    assert segments[2].start_time == 240
+
+
+def test_get_transcript_at_time(generator, tmp_path):
+    """Words are filtered to the requested time range."""
+    words = [
+        {'text': 'early', 'start': 1_000, 'end': 2_000},
+        {'text': 'middle', 'start': 60_000, 'end': 61_000},
+        {'text': 'late', 'start': 200_000, 'end': 201_000},
+    ]
+    transcript = _write_transcript(tmp_path, {'text': 'early middle late', 'words': words})
+
+    assert generator.get_transcript_at_time(transcript, 50, 100) == 'middle'
+    assert generator.get_transcript_at_time(transcript, 0, 300) == 'early middle late'
+
+
+def test_extract_audio_uses_unique_temp_files(generator, monkeypatch):
+    """Concurrent runs must not clobber each other's audio file."""
+    captured_paths = []
+
+    def fake_run(cmd, **kwargs):
+        captured_paths.append(Path(cmd[-1]))
+        return MagicMock(returncode=0)
+
+    monkeypatch.setattr('src.video_to_chapters.transcript_generator.subprocess.run', fake_run)
+
+    video = Path('/tmp/myvideo.mp4')
+    path1 = generator.extract_audio(video)
+    path2 = generator.extract_audio(video)
+
+    try:
+        assert path1 != path2
+        assert path1.suffix == '.wav'
+        assert 'myvideo' in path1.name
+    finally:
+        for p in (path1, path2):
+            if p:
+                p.unlink(missing_ok=True)
+
+
+def test_mock_transcript_requires_explicit_opt_in(mock_database):
+    """Without mock mode and without an API key, generation fails loudly."""
+    generator = TranscriptGenerator(mock_database, use_mock=False)
+    generator.transcriber = None
+
+    # Existing-transcript check returns None
+    session = mock_database.__enter__.return_value
+    session.query().filter_by().first.return_value = None
+
+    # A video exists
+    video = MagicMock()
+    video.id = 1
+
+    result = generator.generate_transcript(1)
+    assert result is None
