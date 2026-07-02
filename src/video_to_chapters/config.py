@@ -2,7 +2,7 @@
 
 import os
 from pathlib import Path
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from dotenv import load_dotenv
 from loguru import logger
 
@@ -10,16 +10,32 @@ from loguru import logger
 load_dotenv()
 
 
+def _env(name: str, default: str) -> str:
+    return os.getenv(name, default)
+
+
 @dataclass
 class Config:
-    """Application configuration."""
+    """Application configuration.
+
+    Environment variables are read at instantiation time (via default
+    factories), not at import time, so tests and callers can override them.
+    """
 
     # API Keys
-    assemblyai_api_key: str = os.getenv("ASSEMBLYAI_API_KEY", "")
-    gemini_api_key: str = os.getenv("GEMINI_API_KEY", "")
+    assemblyai_api_key: str = field(default_factory=lambda: _env("ASSEMBLYAI_API_KEY", ""))
+    gemini_api_key: str = field(default_factory=lambda: _env("GEMINI_API_KEY", ""))
+
+    # Gemini model used for frame descriptions and chapter summaries
+    gemini_model: str = field(default_factory=lambda: _env("GEMINI_MODEL", "gemini-2.5-flash"))
+
+    # Explicit opt-in to fake data when no API keys are available (testing only)
+    mock_mode: bool = field(
+        default_factory=lambda: _env("MOCK_MODE", "").lower() in ("1", "true", "yes")
+    )
 
     # Database
-    database_path: str = os.getenv("DATABASE_PATH", "video_chapters.db")
+    database_path: str = field(default_factory=lambda: _env("DATABASE_PATH", "video_chapters.db"))
 
     # Frame extraction
     frame_interval_seconds: int = 120  # 2 minutes
@@ -28,9 +44,11 @@ class Config:
     visual_change_threshold: float = 0.5  # Default threshold for scene changes
 
     # Output paths
-    output_dir: Path = Path(os.getenv("OUTPUT_DIR", "./output"))
-    frames_dir: Path = Path(os.getenv("FRAMES_DIR", "./output/frames"))
-    transcripts_dir: Path = Path(os.getenv("TRANSCRIPTS_DIR", "./output/transcripts"))
+    output_dir: Path = field(default_factory=lambda: Path(_env("OUTPUT_DIR", "./output")))
+    frames_dir: Path = field(default_factory=lambda: Path(_env("FRAMES_DIR", "./output/frames")))
+    transcripts_dir: Path = field(
+        default_factory=lambda: Path(_env("TRANSCRIPTS_DIR", "./output/transcripts"))
+    )
 
     def __post_init__(self):
         """Create output directories if they don't exist."""

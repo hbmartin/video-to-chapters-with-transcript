@@ -1,5 +1,6 @@
 """Integration tests for the video chapter generation pipeline."""
 
+import cv2
 import pytest
 import tempfile
 from pathlib import Path
@@ -42,7 +43,7 @@ def test_full_pipeline_mock(temp_db):
 
     # Step 2: Transcript generation (mock)
     transcript_gen = TranscriptGenerator(temp_db)
-    transcript = transcript_gen.generate_transcript_mock(video)
+    transcript = transcript_gen.generate_transcript_mock(video.id)
     assert transcript is not None
 
     # Step 3: Frame extraction (mock)
@@ -61,14 +62,14 @@ def test_full_pipeline_mock(temp_db):
         assert len(frames) == 3
 
     # Step 4: Visual analysis (mock)
-    analyzer = VisualAnalyzer(temp_db)
+    analyzer = VisualAnalyzer(temp_db, use_mock=True)
     for i, frame in enumerate(frames[1:], 1):
         score, desc = analyzer.analyze_frame_pair_mock(frames[i-1], frame)
         frame.visual_change_score = score
         frame.visual_change_description = desc
 
     # Step 5: Chapter generation
-    chapter_gen = ChapterGenerator(temp_db)
+    chapter_gen = ChapterGenerator(temp_db, use_mock=True)
     chapters = chapter_gen.regenerate_chapters(video.id, threshold=0.5)
 
     assert len(chapters) > 0

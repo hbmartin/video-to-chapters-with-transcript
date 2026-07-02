@@ -1,29 +1,32 @@
 """Chapter generation module that combines visual and transcript analysis."""
 
-from typing import List, Optional, Dict, Any
-import google.generativeai as genai
+from typing import Dict, List, Optional
+
 from loguru import logger
-from .models import Video, Chapter, Frame, Transcript, Database
+
 from .config import config
+from .gemini import ChapterSummary, GeminiClient, GeminiError
+from .models import Chapter, Database, Frame, Transcript, Video
 from .transcript_generator import TranscriptGenerator
 
 
 class ChapterGenerator:
     """Generate chapters based on visual changes and transcripts."""
 
-    def __init__(self, database: Database):
-        """Initialize chapter generator."""
-        self.db = database
-        self.api_key = config.gemini_api_key
-        self.transcript_gen = TranscriptGenerator(database)
+    def __init__(self, database: Database, use_mock: Optional[bool] = None):
+        """Initialize chapter generator.
 
-        # Initialize Gemini for summaries
-        if self.api_key:
-            genai.configure(api_key=self.api_key)
-            self.model = genai.GenerativeModel('gemini-1.5-flash')
-        else:
-            self.model = None
-            logger.warning("Gemini API key not configured")
+        Args:
+            database: Database handle.
+            use_mock: Explicitly use fake summaries instead of calling Gemini.
+                Defaults to config.mock_mode. Never enabled implicitly.
+        """
+        self.db = database
+        self.use_mock = config.mock_mode if use_mock is None else use_mock
+        self.transcript_gen = TranscriptGenerator(database)
+        self.client: Optional[GeminiClient] = None
+        if not self.use_mock:
+            self.client = GeminiClient()
 
     def create_chapter_mock(
         self,
@@ -54,52 +57,61 @@ class ChapterGenerator:
         visual_description: str,
         chapter_number: int
     ) -> Dict[str, str]:
-        """Generate chapter title and summary using AI."""
-        if not self.model:
-            # Mock response
+        """Generate chapter title and summary using AI.
+
+        Raises GeminiError if the API fails after retries.
+        """
+        if self.use_mock:
             return {
                 'title': f"Chapter {chapter_number}",
                 'summary': transcript_text[:200] + "..."
             }
 
-        try:
-            prompt = f"""
-            Based on the following transcript and visual information from a video chapter,
-            generate a concise title and summary.
+        prompt = f"""
+        Based on the following transcript and visual information from a video chapter,
+        generate a concise title and summary.
 
-            Visual Context: {visual_description}
+        Visual Context: {visual_description}
 
-            Transcript:
-            {transcript_text[:1500]}  # Limit to avoid token issues
+        Transcript:
+        {transcript_text[:1500]}
+        """
 
-            Please provide:
-            TITLE: [Concise, descriptive title max 60 chars]
-            SUMMARY: [2-3 sentence summary highlighting key points]
+        result = self.client.generate_structured([prompt], ChapterSummary)
+        return {'title': result.title[:60], 'summary': result.summary}
 
-            Format your response exactly as shown above.
-            """
-
-            response = self.model.generate_content(prompt)
-            response_text = response.text
-
-            # Parse response
-            title = f"Chapter {chapter_number}"
-            summary = "Chapter summary"
-
-            for line in response_text.split('\n'):
-                if line.startswith('TITLE:'):
-                    title = line.split(':', 1)[1].strip()[:60]
-                elif line.startswith('SUMMARY:'):
-                    summary = line.split(':', 1)[1].strip()
-
-            return {'title': title, 'summary': summary}
-
-        except Exception as e:
-            logger.error(f"Error generating summary: {e}")
-            return {
-                'title': f"Chapter {chapter_number}",
-                'summary': transcript_text[:200] + "..."
-            }
+    def _build_chapter(
+        self,
+        video_id: int,
+        chapter_number: int,
+        start_time: float,
+        end_time: float,
+        transcript_text: str,
+        visual_desc: str,
+    ) -> Chapter:
+        """Build a single chapter, falling back to a plain transcript excerpt on API failure."""
+        if not self.use_mock and transcript_text:
+            try:
+                summary_data = self.generate_chapter_summary(
+                    transcript_text, visual_desc, chapter_number
+                )
+                return Chapter(
+                    video_id=video_id,
+                    chapter_number=chapter_number,
+                    start_time=start_time,
+                    end_time=end_time,
+                    title=summary_data['title'],
+                    summary=summary_data['summary'],
+                    transcript_segment=transcript_text[:500]
+                )
+            except GeminiError as e:
+                logger.error(
+                    f"AI summary failed for chapter {chapter_number}, "
+                    f"using transcript excerpt instead: {e}"
+                )
+        return self.create_chapter_mock(
+            video_id, chapter_number, start_time, end_time, transcript_text
+        )
 
     def generate_chapters_from_boundaries(
         self,
@@ -145,30 +157,14 @@ class ChapterGenerator:
             # Get visual description from nearest frame
             visual_desc = ""
             for frame in all_frames:
-                if frame.timestamp >= start_time and frame.timestamp <= end_time:
+                if start_time <= frame.timestamp <= end_time:
                     if frame.visual_change_description:
                         visual_desc = frame.visual_change_description
                         break
 
-            # Generate or mock chapter content
-            if self.model and transcript_text:
-                summary_data = self.generate_chapter_summary(
-                    transcript_text, visual_desc, chapter_number
-                )
-                chapter = Chapter(
-                    video_id=video.id,
-                    chapter_number=chapter_number,
-                    start_time=start_time,
-                    end_time=end_time,
-                    title=summary_data['title'],
-                    summary=summary_data['summary'],
-                    transcript_segment=transcript_text[:500]  # Store portion
-                )
-            else:
-                chapter = self.create_chapter_mock(
-                    video.id, chapter_number, start_time, end_time, transcript_text
-                )
-
+            chapter = self._build_chapter(
+                video.id, chapter_number, start_time, end_time, transcript_text, visual_desc
+            )
             chapters.append(chapter)
             logger.info(f"Chapter {chapter_number}: {chapter.title} ({chapter.timestamp_formatted})")
 
@@ -204,8 +200,8 @@ class ChapterGenerator:
                 transcript, start_time, end_time
             )
 
-            chapter = self.create_chapter_mock(
-                video.id, chapter_number, start_time, end_time, transcript_text
+            chapter = self._build_chapter(
+                video.id, chapter_number, start_time, end_time, transcript_text, ""
             )
             chapters.append(chapter)
 

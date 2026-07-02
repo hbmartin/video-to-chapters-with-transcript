@@ -11,6 +11,7 @@ from .transcript_generator import TranscriptGenerator
 from .frame_extractor import FrameExtractor
 from .visual_analyzer import VisualAnalyzer
 from .chapter_generator import ChapterGenerator
+from .gemini import GeminiError
 from .output_formatter import OutputFormatter
 
 
@@ -62,7 +63,12 @@ def process_video(args):
 
     # Step 4: Analyze visual changes
     logger.info("Analyzing visual changes...")
-    analyzer = VisualAnalyzer(db)
+    use_mock = args.mock or config.mock_mode
+    try:
+        analyzer = VisualAnalyzer(db, use_mock=use_mock)
+    except GeminiError as e:
+        logger.error(str(e))
+        return 1
     results = analyzer.analyze_all_frames(frames)
 
     # Print visual analysis summary
@@ -73,7 +79,11 @@ def process_video(args):
 
     # Step 5: Generate chapters
     logger.info("Generating chapters...")
-    chapter_gen = ChapterGenerator(db)
+    try:
+        chapter_gen = ChapterGenerator(db, use_mock=use_mock)
+    except GeminiError as e:
+        logger.error(str(e))
+        return 1
 
     # Use custom threshold if provided
     threshold = args.threshold if args.threshold else config.visual_change_threshold
@@ -169,7 +179,11 @@ def regenerate_chapters(args):
     logger.info(f"Regenerating chapters for: {video.file_name}")
 
     # Regenerate with new threshold
-    chapter_gen = ChapterGenerator(db)
+    try:
+        chapter_gen = ChapterGenerator(db, use_mock=args.mock or config.mock_mode)
+    except GeminiError as e:
+        logger.error(str(e))
+        return 1
     chapters = chapter_gen.regenerate_chapters(video.id, args.threshold)
 
     if not chapters:
@@ -218,6 +232,11 @@ def main():
         '-o', '--output',
         help='Save output to file'
     )
+    process_parser.add_argument(
+        '--mock',
+        action='store_true',
+        help='Use fake AI responses instead of calling APIs (testing only)'
+    )
 
     # List command
     list_parser = subparsers.add_parser('list', help='List processed videos')
@@ -235,15 +254,17 @@ def main():
         required=True,
         help='New visual change threshold (0.0-1.0)'
     )
+    regen_parser.add_argument(
+        '--mock',
+        action='store_true',
+        help='Use fake AI responses instead of calling APIs (testing only)'
+    )
 
     args = parser.parse_args()
 
     # Setup logging
     setup_logging(args.verbose)
 
-    # Validate config
-    if not config.validate():
-        logger.warning("API keys not configured - will use mock data")
 
     # Execute command
     if args.command == 'process':

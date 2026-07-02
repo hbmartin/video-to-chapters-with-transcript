@@ -3,6 +3,7 @@
 import pytest
 from unittest.mock import Mock, patch, MagicMock
 from src.video_to_chapters.chapter_generator import ChapterGenerator
+from src.video_to_chapters.gemini import ChapterSummary
 from src.video_to_chapters.models import Video, Chapter, Frame, Transcript, Database
 
 
@@ -19,8 +20,8 @@ def mock_database():
 
 @pytest.fixture
 def chapter_gen(mock_database):
-    """Create chapter generator with mock database."""
-    return ChapterGenerator(mock_database)
+    """Create chapter generator with mock database (explicit mock mode)."""
+    return ChapterGenerator(mock_database, use_mock=True)
 
 
 def test_create_chapter_mock(chapter_gen):
@@ -44,8 +45,6 @@ def test_create_chapter_mock(chapter_gen):
 
 def test_generate_chapter_summary_mock(chapter_gen):
     """Test mock summary generation."""
-    chapter_gen.model = None  # No API
-
     result = chapter_gen.generate_chapter_summary(
         transcript_text="Test transcript",
         visual_description="Scene change",
@@ -56,15 +55,14 @@ def test_generate_chapter_summary_mock(chapter_gen):
     assert "Test transcript" in result['summary']
 
 
-@patch('src.video_to_chapters.chapter_generator.genai')
-def test_generate_chapter_summary_with_api(mock_genai, chapter_gen):
-    """Test summary generation with mocked API."""
-    # Setup mock
-    mock_model = MagicMock()
-    mock_response = MagicMock()
-    mock_response.text = "TITLE: Introduction to Topic\nSUMMARY: This chapter introduces the main concepts."
-    mock_model.generate_content.return_value = mock_response
-    chapter_gen.model = mock_model
+def test_generate_chapter_summary_with_api(chapter_gen):
+    """Test summary generation with mocked Gemini client."""
+    chapter_gen.use_mock = False
+    chapter_gen.client = MagicMock()
+    chapter_gen.client.generate_structured.return_value = ChapterSummary(
+        title="Introduction to Topic",
+        summary="This chapter introduces the main concepts.",
+    )
 
     result = chapter_gen.generate_chapter_summary(
         transcript_text="Welcome to our presentation about...",
@@ -123,9 +121,6 @@ def test_generate_chapters_from_boundaries(chapter_gen):
 
     # Mock transcript generator
     chapter_gen.transcript_gen.get_transcript_at_time = Mock(return_value="Segment text")
-
-    # Mock model for summary generation
-    chapter_gen.model = None  # Use mock summaries
 
     chapters = chapter_gen.generate_chapters_from_boundaries(video, scene_boundaries, transcript)
 

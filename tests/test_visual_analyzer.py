@@ -2,7 +2,8 @@
 
 import pytest
 from unittest.mock import Mock, patch, MagicMock
-from src.video_to_chapters.visual_analyzer import VisualAnalyzer
+from src.video_to_chapters.gemini import FrameComparison, GeminiError
+from src.video_to_chapters.visual_analyzer import VisualAnalysisError, VisualAnalyzer
 from src.video_to_chapters.models import Frame, Database
 
 
@@ -10,25 +11,23 @@ from src.video_to_chapters.models import Frame, Database
 def mock_database():
     """Create mock database."""
     db = Mock(spec=Database)
-    db.__enter__ = Mock(return_value=Mock())
+    db.__enter__ = Mock(return_value=MagicMock())
     db.__exit__ = Mock(return_value=None)
     return db
 
 
 @pytest.fixture
 def analyzer(mock_database):
-    """Create visual analyzer with mock database."""
-    return VisualAnalyzer(mock_database)
+    """Create visual analyzer with mock database (explicit mock mode)."""
+    return VisualAnalyzer(mock_database, use_mock=True)
 
 
 def test_analyze_frame_pair_mock(analyzer):
-    """Test mock frame analysis when no API is available."""
+    """Test mock frame analysis in explicit mock mode."""
     # Create test frames
     frame1 = Frame(id=1, video_id=1, timestamp=0, file_path="/tmp/frame1.jpg")
     frame2 = Frame(id=2, video_id=1, timestamp=120, file_path="/tmp/frame2.jpg")
 
-    # Analyze with mock (no API key)
-    analyzer.model = None
     score, description = analyzer.analyze_frame_pair_mock(frame1, frame2)
 
     # Check results are in valid range
@@ -113,8 +112,6 @@ def test_analyze_all_frames(analyzer):
         Frame(id=3, video_id=1, timestamp=240, file_path="/tmp/frame3.jpg"),
     ]
 
-    # Mock the analyze_frame_pair method
-    analyzer.model = None  # Use mock analysis
     results = analyzer.analyze_all_frames(frames)
 
     # Should analyze 2 pairs (1-2 and 2-3)
@@ -140,15 +137,14 @@ def test_analyze_all_frames_single(analyzer):
 
 
 @patch('src.video_to_chapters.visual_analyzer.Image')
-@patch('src.video_to_chapters.visual_analyzer.genai')
-def test_analyze_frame_pair_with_api(mock_genai, mock_image, analyzer):
-    """Test frame analysis with mocked Gemini API."""
-    # Setup mocks
-    mock_model = MagicMock()
-    mock_response = MagicMock()
-    mock_response.text = "CHANGE_SCORE: 0.6\nDESCRIPTION: Scene transition detected"
-    mock_model.generate_content.return_value = mock_response
-    analyzer.model = mock_model
+def test_analyze_frame_pair_with_api(mock_image, analyzer):
+    """Test frame analysis with mocked Gemini client."""
+    # Inject a fake Gemini client returning a structured response
+    analyzer.use_mock = False
+    analyzer.client = MagicMock()
+    analyzer.client.generate_structured.return_value = FrameComparison(
+        change_score=0.6, description="Scene transition detected"
+    )
 
     # Mock image loading
     mock_image.open.return_value = MagicMock()
@@ -171,8 +167,50 @@ def test_analyze_frame_pair_with_api(mock_genai, mock_image, analyzer):
     assert description == "Scene transition detected"
 
     # Verify API was called
-    mock_model.generate_content.assert_called_once()
+    analyzer.client.generate_structured.assert_called_once()
 
     # Verify database update
     assert mock_frame.visual_change_score == 0.6
     assert mock_frame.visual_change_description == "Scene transition detected"
+
+
+@patch('src.video_to_chapters.visual_analyzer.Image')
+def test_analyze_frame_pair_api_failure_raises(mock_image, analyzer):
+    """API failures surface as errors instead of fabricated scores."""
+    analyzer.use_mock = False
+    analyzer.client = MagicMock()
+    analyzer.client.generate_structured.side_effect = GeminiError("boom")
+    mock_image.open.return_value = MagicMock()
+
+    frame1 = Frame(id=1, video_id=1, timestamp=0, file_path="/tmp/frame1.jpg")
+    frame2 = Frame(id=2, video_id=1, timestamp=120, file_path="/tmp/frame2.jpg")
+
+    with pytest.raises(VisualAnalysisError):
+        analyzer.analyze_frame_pair(frame1, frame2)
+
+    # The frame must not be updated with fake data
+    assert frame2.visual_change_score is None
+
+
+@patch('src.video_to_chapters.visual_analyzer.Image')
+def test_analyze_all_frames_skips_failures(mock_image, analyzer):
+    """A failing pair is skipped and the rest are still analyzed."""
+    analyzer.use_mock = False
+    analyzer.client = MagicMock()
+    analyzer.client.generate_structured.side_effect = [
+        GeminiError("boom"),
+        FrameComparison(change_score=0.4, description="ok"),
+    ]
+    mock_image.open.return_value = MagicMock()
+    analyzer.db.__enter__.return_value = MagicMock()
+
+    frames = [
+        Frame(id=1, video_id=1, timestamp=0, file_path="/tmp/frame1.jpg"),
+        Frame(id=2, video_id=1, timestamp=120, file_path="/tmp/frame2.jpg"),
+        Frame(id=3, video_id=1, timestamp=240, file_path="/tmp/frame3.jpg"),
+    ]
+
+    results = analyzer.analyze_all_frames(frames)
+
+    assert len(results) == 1
+    assert results[0][1] == 0.4
