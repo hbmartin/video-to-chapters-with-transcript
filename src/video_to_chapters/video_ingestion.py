@@ -80,6 +80,18 @@ class VideoIngestion:
             logger.error(f"Error extracting metadata: {e}")
             return None
 
+    def _get_duration_opencv(self, file_path: Path) -> float:
+        """Fallback duration probe using OpenCV when ffprobe is unavailable."""
+        import cv2
+
+        cap = cv2.VideoCapture(str(file_path))
+        try:
+            fps = cap.get(cv2.CAP_PROP_FPS)
+            frames = cap.get(cv2.CAP_PROP_FRAME_COUNT)
+            return frames / fps if fps > 0 else 0.0
+        finally:
+            cap.release()
+
     def ingest_video(self, file_path: str) -> Optional[Video]:
         """Ingest a video file and save to database."""
         file_path = Path(file_path).resolve()
@@ -91,8 +103,8 @@ class VideoIngestion:
         # Get metadata
         metadata = self.get_video_metadata(file_path)
         if not metadata:
-            logger.warning("Could not extract video metadata, proceeding with basic info")
-            metadata = {'duration': 0}
+            logger.warning("Could not extract video metadata with ffprobe, trying OpenCV")
+            metadata = {'duration': self._get_duration_opencv(file_path)}
 
         # Check if video already exists in database
         existing_id = None

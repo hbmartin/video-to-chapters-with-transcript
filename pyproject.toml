@@ -15,6 +15,7 @@ dependencies = [
     "python-dotenv>=1.0.1",
     "scikit-image>=0.24.0",
     "google-genai>=1.0.0",
+    "rich>=13.0.0",
 ]
 
 [project.scripts]

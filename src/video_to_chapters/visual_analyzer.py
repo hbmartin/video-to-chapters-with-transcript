@@ -6,7 +6,7 @@ detected scene boundaries, and those calls run in parallel.
 """
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from loguru import logger
 from PIL import Image
@@ -77,11 +77,12 @@ class VisualAnalyzer:
             if curr_frame.visual_change_score is not None:
                 continue
 
-            if self.use_mock:
-                score = self.score_frame_pair_mock(prev_frame, curr_frame)
-            else:
-                score = self.detector.score_pair(prev_frame.file_path, curr_frame.file_path)
-                if score is None:
+            # Local scoring is free (no API), so use it even in mock mode
+            score = self.detector.score_pair(prev_frame.file_path, curr_frame.file_path)
+            if score is None:
+                if self.use_mock:
+                    score = self.score_frame_pair_mock(prev_frame, curr_frame)
+                else:
                     logger.error(
                         f"Could not score frames at {prev_frame.timestamp}s/{curr_frame.timestamp}s"
                     )
@@ -115,7 +116,12 @@ class VisualAnalyzer:
             ) from e
         return result.description
 
-    def describe_boundaries(self, frames: List[Frame], threshold: Optional[float] = None) -> int:
+    def describe_boundaries(
+        self,
+        frames: List[Frame],
+        threshold: Optional[float] = None,
+        on_progress: Optional[Callable[[int, int], None]] = None,
+    ) -> int:
         """Describe scene changes at boundary frames using Gemini, in parallel.
 
         Only frames whose local change score crosses the threshold are sent to
@@ -148,13 +154,15 @@ class VisualAnalyzer:
                 executor.submit(self.describe_frame_pair, prev_frame, curr_frame): curr_frame
                 for prev_frame, curr_frame in pairs
             }
-            for future in as_completed(futures):
+            for done, future in enumerate(as_completed(futures), 1):
                 curr_frame = futures[future]
                 try:
                     descriptions[curr_frame.id] = (curr_frame, future.result())
                 except VisualAnalysisError as e:
                     failures += 1
                     logger.error(str(e))
+                if on_progress:
+                    on_progress(done, len(pairs))
 
         for frame, description in descriptions.values():
             self._save_description(frame, description)
@@ -169,14 +177,18 @@ class VisualAnalyzer:
     # Orchestration
     # ------------------------------------------------------------------
 
-    def analyze_all_frames(self, frames: List[Frame]) -> List[Tuple[Frame, float, str]]:
+    def analyze_all_frames(
+        self,
+        frames: List[Frame],
+        on_progress: Optional[Callable[[int, int], None]] = None,
+    ) -> List[Tuple[Frame, float, str]]:
         """Score all frame pairs locally, then describe boundary frames with Gemini."""
         if len(frames) < 2:
             logger.warning("Need at least 2 frames for analysis")
             return []
 
         self.score_all_frames(frames)
-        self.describe_boundaries(frames)
+        self.describe_boundaries(frames, on_progress=on_progress)
 
         return [
             (f, f.visual_change_score, f.visual_change_description or "")

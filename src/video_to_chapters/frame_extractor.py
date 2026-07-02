@@ -1,7 +1,7 @@
 """Frame extraction module for video analysis."""
 
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Callable, List, Optional, Tuple
 import cv2
 from PIL import Image
 import numpy as np
@@ -51,8 +51,17 @@ class FrameExtractor:
             if cap:
                 cap.release()
 
-    def extract_frames(self, video_or_id) -> List[Frame]:
-        """Extract frames from video at regular intervals."""
+    def extract_frames(
+        self,
+        video_or_id,
+        on_progress: Optional[Callable[[int, int], None]] = None,
+    ) -> List[Frame]:
+        """Extract frames from video at regular intervals.
+
+        Args:
+            video_or_id: Video instance or ID.
+            on_progress: Optional callback invoked as (done, total) per frame.
+        """
         # Handle both video object and video ID
         if isinstance(video_or_id, int):
             video_id = video_or_id
@@ -106,8 +115,10 @@ class FrameExtractor:
             logger.info(f"Extracting {len(timestamps)} frames at {self.interval_seconds}s intervals")
 
             # Extract frames
-            for timestamp in timestamps:
+            for idx, timestamp in enumerate(timestamps, 1):
                 frame_path = self.extract_frame_at_time(video_path, timestamp)
+                if on_progress:
+                    on_progress(idx, len(timestamps))
                 if frame_path:
                     # Save frame record to database
                     with self.db as session:

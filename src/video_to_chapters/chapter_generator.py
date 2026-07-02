@@ -31,7 +31,7 @@ class ChapterGenerator:
         """
         self.db = database
         self.use_mock = config.mock_mode if use_mock is None else use_mock
-        self.transcript_gen = TranscriptGenerator(database)
+        self.transcript_gen = TranscriptGenerator(database, use_mock=self.use_mock)
         self.client: Optional[GeminiClient] = None
         if not self.use_mock:
             self.client = GeminiClient()
