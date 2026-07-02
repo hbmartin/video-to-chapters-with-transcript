@@ -110,18 +110,20 @@ class TranscriptGenerator:
         # Create mock transcript data
         segments = []
 
-        # Generate mock segments every 30 seconds
+        # Generate mock segments every 30 seconds, alternating speakers
         for i in range(0, int(duration), 30):
             segments.append({
                 'text': f"This is mock transcript segment {i//30 + 1}. Content would appear here.",
                 'start': i * 1000,  # Convert to milliseconds
-                'end': min((i + 30) * 1000, duration * 1000)
+                'end': min((i + 30) * 1000, duration * 1000),
+                'speaker': 'A' if (i // 30) % 2 == 0 else 'B'
             })
 
         transcript_data = {
             'text': ' '.join(seg['text'] for seg in segments),
             'words': segments,
-            'utterances': segments
+            'utterances': segments,
+            'auto_chapters': []
         }
 
         # Save transcript to file
@@ -143,8 +145,14 @@ class TranscriptGenerator:
             logger.success(f"Mock transcript saved to: {transcript_path}")
             return transcript
 
-    def generate_transcript(self, video_or_id) -> Optional[Transcript]:
-        """Generate transcript for video using AssemblyAI."""
+    def generate_transcript(self, video_or_id, auto_chapters: bool = False) -> Optional[Transcript]:
+        """Generate transcript for video using AssemblyAI.
+
+        Args:
+            video_or_id: Video instance or ID.
+            auto_chapters: Also request AssemblyAI's built-in chapter
+                detection; the chapters are stored in the transcript JSON.
+        """
         # Get video ID
         if isinstance(video_or_id, int):
             video_id = video_or_id
@@ -198,7 +206,8 @@ class TranscriptGenerator:
                 speaker_labels=True,
                 punctuate=True,
                 format_text=True,
-                language_detection=True
+                language_detection=True,
+                auto_chapters=auto_chapters,
             )
 
             # transcribe() blocks until the transcript is completed or errored,
@@ -232,6 +241,16 @@ class TranscriptGenerator:
                         'speaker': utterance.speaker
                     }
                     for utterance in (transcript_response.utterances or [])
+                ],
+                'auto_chapters': [
+                    {
+                        'headline': chapter.headline,
+                        'summary': chapter.summary,
+                        'gist': chapter.gist,
+                        'start': chapter.start,
+                        'end': chapter.end
+                    }
+                    for chapter in (transcript_response.chapters or [])
                 ]
             }
 
@@ -338,3 +357,33 @@ class TranscriptGenerator:
                 relevant_words.append(word.get('text', ''))
 
         return ' '.join(relevant_words)
+
+    def get_speaker_transcript_at_time(
+        self, transcript: Transcript, start_time: float, end_time: float
+    ) -> str:
+        """Get speaker-labeled transcript text for a time range.
+
+        Uses the diarized utterances that AssemblyAI already produced
+        (speaker_labels=True). Returns an empty string if no utterances
+        overlap the range, so callers can fall back to the plain text.
+        """
+        with open(transcript.file_path, 'r') as f:
+            data = json.load(f)
+
+        lines = []
+        for utterance in data.get('utterances', []):
+            utt_start = utterance.get('start', 0) / 1000
+            utt_end = utterance.get('end', 0) / 1000
+            speaker = utterance.get('speaker')
+            if speaker is None:
+                continue
+            if utt_start < end_time and utt_end > start_time:
+                lines.append(f"Speaker {speaker}: {utterance.get('text', '')}")
+
+        return '\n'.join(lines)
+
+    def get_auto_chapters(self, transcript: Transcript) -> List[Dict[str, Any]]:
+        """Get AssemblyAI auto-detected chapters stored with the transcript."""
+        with open(transcript.file_path, 'r') as f:
+            data = json.load(f)
+        return data.get('auto_chapters', [])

@@ -126,6 +126,41 @@ def test_extract_audio_uses_unique_temp_files(generator, monkeypatch):
                 p.unlink(missing_ok=True)
 
 
+def test_get_speaker_transcript_at_time(generator, tmp_path):
+    """Diarized utterances are formatted with speaker labels for a time range."""
+    utterances = [
+        {'text': 'Hello there.', 'start': 0, 'end': 5_000, 'speaker': 'A'},
+        {'text': 'Hi, thanks for having me.', 'start': 5_000, 'end': 10_000, 'speaker': 'B'},
+        {'text': 'Later remark.', 'start': 500_000, 'end': 505_000, 'speaker': 'A'},
+    ]
+    transcript = _write_transcript(
+        tmp_path, {'text': 'full text', 'words': [], 'utterances': utterances}
+    )
+
+    labeled = generator.get_speaker_transcript_at_time(transcript, 0, 60)
+
+    assert 'Speaker A: Hello there.' in labeled
+    assert 'Speaker B: Hi, thanks for having me.' in labeled
+    assert 'Later remark' not in labeled
+
+
+def test_get_speaker_transcript_empty_without_utterances(generator, tmp_path):
+    """No utterances -> empty string so callers can fall back to plain text."""
+    transcript = _write_transcript(tmp_path, {'text': 'full text', 'words': []})
+
+    assert generator.get_speaker_transcript_at_time(transcript, 0, 60) == ''
+
+
+def test_get_auto_chapters(generator, tmp_path):
+    """AssemblyAI auto-chapters are read back from the transcript JSON."""
+    auto = [{'headline': 'Intro', 'summary': 'The intro.', 'gist': 'intro', 'start': 0, 'end': 60_000}]
+    transcript = _write_transcript(
+        tmp_path, {'text': 't', 'words': [], 'auto_chapters': auto}
+    )
+
+    assert generator.get_auto_chapters(transcript) == auto
+
+
 def test_mock_transcript_requires_explicit_opt_in(mock_database):
     """Without mock mode and without an API key, generation fails loudly."""
     generator = TranscriptGenerator(mock_database, use_mock=False)

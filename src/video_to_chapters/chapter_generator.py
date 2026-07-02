@@ -79,6 +79,10 @@ class ChapterGenerator:
         Based on the following transcript and visual information from a video chapter,
         generate a concise title and summary.
 
+        The transcript may include speaker labels (Speaker A, Speaker B, ...).
+        If distinct speakers are present, reflect who is speaking in the title
+        or summary where it helps (e.g. interviews, panels).
+
         Visual Context: {visual_description}
 
         Transcript:
@@ -179,8 +183,11 @@ class ChapterGenerator:
             end_time = chapter_starts[i + 1]
             chapter_number = i + 1
 
-            # Get transcript for this time range
-            transcript_text = self.transcript_gen.get_transcript_at_time(
+            # Prefer the speaker-labeled transcript (diarization is already
+            # paid for); fall back to plain text when unavailable
+            transcript_text = self.transcript_gen.get_speaker_transcript_at_time(
+                transcript, start_time, end_time
+            ) or self.transcript_gen.get_transcript_at_time(
                 transcript, start_time, end_time
             )
 
@@ -242,6 +249,46 @@ class ChapterGenerator:
                 session.add(chapter)
             session.commit()
 
+        return chapters
+
+    def generate_chapters_from_assemblyai(
+        self,
+        video: Video,
+        transcript: Transcript
+    ) -> List[Chapter]:
+        """Create chapters from AssemblyAI's built-in auto_chapters output.
+
+        A baseline/comparison mode: no Gemini calls, the chapter boundaries,
+        headlines and summaries come straight from AssemblyAI (requires the
+        transcript to have been generated with auto_chapters=True).
+        """
+        auto_chapters = self.transcript_gen.get_auto_chapters(transcript)
+        if not auto_chapters:
+            logger.warning(
+                "Transcript has no auto-chapters. Re-run transcription with "
+                "auto_chapters enabled to use this mode."
+            )
+            return []
+
+        chapters = [
+            Chapter(
+                video_id=video.id,
+                chapter_number=i,
+                start_time=ac.get('start', 0) / 1000,
+                end_time=ac.get('end', 0) / 1000,
+                title=(ac.get('headline') or ac.get('gist') or f"Chapter {i}")[:60],
+                summary=ac.get('summary') or '',
+                transcript_segment=None,
+            )
+            for i, ac in enumerate(auto_chapters, 1)
+        ]
+
+        with self.db as session:
+            for chapter in chapters:
+                session.add(chapter)
+            session.commit()
+
+        logger.success(f"Created {len(chapters)} chapters from AssemblyAI auto-chapters")
         return chapters
 
     def get_chapters_for_video(self, video_id: int) -> List[Chapter]:

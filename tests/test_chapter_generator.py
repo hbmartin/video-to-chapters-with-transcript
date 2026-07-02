@@ -121,6 +121,7 @@ def test_generate_chapters_from_boundaries(chapter_gen):
 
     # Mock transcript generator
     chapter_gen.transcript_gen.get_transcript_at_time = Mock(return_value="Segment text")
+    chapter_gen.transcript_gen.get_speaker_transcript_at_time = Mock(return_value="")
 
     chapters = chapter_gen.generate_chapters_from_boundaries(video, scene_boundaries, transcript)
 
@@ -184,6 +185,7 @@ def test_regenerate_chapters(chapter_gen):
 
     # Mock transcript generator
     chapter_gen.transcript_gen.get_transcript_at_time = Mock(return_value="Segment text")
+    chapter_gen.transcript_gen.get_speaker_transcript_at_time = Mock(return_value="")
 
     # Regenerate with threshold of 0.6
     chapters = chapter_gen.regenerate_chapters(video_id=1, threshold=0.6)
@@ -236,6 +238,37 @@ def test_build_chapter_cache_miss_calls_api(chapter_gen):
 
     assert chapter.title == "New Title"
     chapter_gen.client.generate_structured.assert_called_once()
+
+
+def test_generate_chapters_from_assemblyai(chapter_gen):
+    """AssemblyAI auto-chapters convert to Chapter rows without any Gemini call."""
+    video = Video(id=1, file_path="/tmp/video.mp4", file_name="video.mp4", duration=600)
+    transcript = Transcript(id=1, video_id=1, file_path="/tmp/transcript.json", text="t")
+
+    chapter_gen.transcript_gen.get_auto_chapters = Mock(return_value=[
+        {'headline': 'Introduction', 'summary': 'The opening.', 'gist': 'intro',
+         'start': 0, 'end': 120_000},
+        {'headline': 'Deep dive', 'summary': 'The details.', 'gist': 'details',
+         'start': 120_000, 'end': 600_000},
+    ])
+
+    chapters = chapter_gen.generate_chapters_from_assemblyai(video, transcript)
+
+    assert len(chapters) == 2
+    assert chapters[0].title == 'Introduction'
+    assert chapters[0].start_time == 0
+    assert chapters[0].end_time == 120
+    assert chapters[1].start_time == 120
+    assert chapters[1].end_time == 600
+
+
+def test_generate_chapters_from_assemblyai_empty(chapter_gen):
+    """Missing auto-chapters yields an empty result with a warning, not a crash."""
+    video = Video(id=1, file_path="/tmp/video.mp4", file_name="video.mp4", duration=600)
+    transcript = Transcript(id=1, video_id=1, file_path="/tmp/transcript.json", text="t")
+    chapter_gen.transcript_gen.get_auto_chapters = Mock(return_value=[])
+
+    assert chapter_gen.generate_chapters_from_assemblyai(video, transcript) == []
 
 
 def test_get_chapters_for_video(chapter_gen):
