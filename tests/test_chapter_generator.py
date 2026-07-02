@@ -169,7 +169,12 @@ def test_regenerate_chapters(chapter_gen):
     transcript_query = MagicMock()
     transcript_query.filter_by().first.return_value = transcript
 
+    # Snapshot query for the summary cache (no prior chapters)
+    cache_query = MagicMock()
+    cache_query.filter_by().all.return_value = []
+
     mock_session.query.side_effect = [
+        cache_query,  # Snapshot existing summaries
         MagicMock(filter_by=MagicMock(return_value=MagicMock(delete=MagicMock()))),  # Delete chapters
         video_query,
         frame_query,
@@ -186,6 +191,51 @@ def test_regenerate_chapters(chapter_gen):
     # Should find 1 scene boundary (frame 3 with score 0.7)
     # This creates 2 chapters
     assert len(chapters) == 2
+
+
+def test_build_chapter_reuses_cached_summary(chapter_gen):
+    """Unchanged boundaries reuse the previous AI summary without an API call."""
+    chapter_gen.use_mock = False
+    chapter_gen.client = MagicMock()
+    cache = {(0.0, 120.0): ("Cached Title", "Cached summary", "cached segment")}
+
+    chapter = chapter_gen._build_chapter(
+        video_id=1,
+        chapter_number=1,
+        start_time=0.0,
+        end_time=120.0,
+        transcript_text="some transcript",
+        visual_desc="",
+        summary_cache=cache,
+    )
+
+    assert chapter.title == "Cached Title"
+    assert chapter.summary == "Cached summary"
+    assert chapter.transcript_segment == "cached segment"
+    chapter_gen.client.generate_structured.assert_not_called()
+
+
+def test_build_chapter_cache_miss_calls_api(chapter_gen):
+    """A new time range is summarized fresh even when a cache is present."""
+    chapter_gen.use_mock = False
+    chapter_gen.client = MagicMock()
+    chapter_gen.client.generate_structured.return_value = ChapterSummary(
+        title="New Title", summary="New summary"
+    )
+    cache = {(0.0, 120.0): ("Cached Title", "Cached summary", "cached segment")}
+
+    chapter = chapter_gen._build_chapter(
+        video_id=1,
+        chapter_number=2,
+        start_time=120.0,
+        end_time=300.0,
+        transcript_text="some transcript",
+        visual_desc="",
+        summary_cache=cache,
+    )
+
+    assert chapter.title == "New Title"
+    chapter_gen.client.generate_structured.assert_called_once()
 
 
 def test_get_chapters_for_video(chapter_gen):

@@ -9,6 +9,14 @@ from .gemini import ChapterSummary, GeminiClient, GeminiError
 from .models import Chapter, Database, Frame, Transcript, Video
 from .transcript_generator import TranscriptGenerator
 
+# Cached (title, summary, transcript_segment) keyed by (start_time, end_time)
+SummaryCache = Dict[tuple, tuple]
+
+
+def _cache_key(start_time: float, end_time: float) -> tuple:
+    """Cache key for a chapter's time range, tolerant of float noise."""
+    return (round(start_time, 3), round(end_time, 3))
+
 
 class ChapterGenerator:
     """Generate chapters based on visual changes and transcripts."""
@@ -88,8 +96,29 @@ class ChapterGenerator:
         end_time: float,
         transcript_text: str,
         visual_desc: str,
+        summary_cache: Optional[SummaryCache] = None,
     ) -> Chapter:
-        """Build a single chapter, falling back to a plain transcript excerpt on API failure."""
+        """Build a single chapter.
+
+        Reuses a cached AI summary when this exact time range was already
+        summarized (e.g. on regenerate with a different threshold), and falls
+        back to a plain transcript excerpt on API failure.
+        """
+        if summary_cache:
+            cached = summary_cache.get(_cache_key(start_time, end_time))
+            if cached:
+                title, summary, transcript_segment = cached
+                logger.debug(f"Reusing cached summary for chapter {chapter_number} ({start_time:.0f}s-{end_time:.0f}s)")
+                return Chapter(
+                    video_id=video_id,
+                    chapter_number=chapter_number,
+                    start_time=start_time,
+                    end_time=end_time,
+                    title=title,
+                    summary=summary,
+                    transcript_segment=transcript_segment,
+                )
+
         if not self.use_mock and transcript_text:
             try:
                 summary_data = self.generate_chapter_summary(
@@ -117,7 +146,8 @@ class ChapterGenerator:
         self,
         video: Video,
         scene_boundaries: List[Frame],
-        transcript: Transcript
+        transcript: Transcript,
+        summary_cache: Optional[SummaryCache] = None,
     ) -> List[Chapter]:
         """Generate chapters based on scene boundaries."""
         chapters = []
@@ -163,7 +193,8 @@ class ChapterGenerator:
                         break
 
             chapter = self._build_chapter(
-                video.id, chapter_number, start_time, end_time, transcript_text, visual_desc
+                video.id, chapter_number, start_time, end_time, transcript_text,
+                visual_desc, summary_cache
             )
             chapters.append(chapter)
             logger.info(f"Chapter {chapter_number}: {chapter.title} ({chapter.timestamp_formatted})")
@@ -225,7 +256,22 @@ class ChapterGenerator:
         video_id: int,
         threshold: Optional[float] = None
     ) -> List[Chapter]:
-        """Regenerate chapters with a different threshold."""
+        """Regenerate chapters with a different threshold.
+
+        AI summaries of existing chapters are cached by time range, so
+        chapters whose boundaries are unchanged reuse them instead of
+        re-calling Gemini.
+        """
+        # Snapshot existing summaries before deleting so unchanged
+        # boundaries don't pay for a new API call
+        summary_cache: SummaryCache = {}
+        with self.db as session:
+            for existing in session.query(Chapter).filter_by(video_id=video_id).all():
+                if existing.end_time is not None:
+                    summary_cache[_cache_key(existing.start_time, existing.end_time)] = (
+                        existing.title, existing.summary, existing.transcript_segment
+                    )
+
         # Delete existing chapters
         with self.db as session:
             session.query(Chapter).filter_by(video_id=video_id).delete()
@@ -264,7 +310,9 @@ class ChapterGenerator:
 
         # Generate chapters
         if scene_boundaries and transcript:
-            return self.generate_chapters_from_boundaries(video, scene_boundaries, transcript)
+            return self.generate_chapters_from_boundaries(
+                video, scene_boundaries, transcript, summary_cache
+            )
         elif transcript:
             # Fall back to fixed intervals
             logger.info("No scene boundaries found, using fixed intervals")
