@@ -1,0 +1,36 @@
+rules:
+  - id: python-no-eval
+    languages: [python]
+    severity: ERROR
+    message: Avoid eval(); parse structured values with a safe parser.
+    pattern: eval(...)
+
+  - id: github-actions-pin-actions-to-sha
+    languages: [yaml]
+    severity: WARNING
+    message: Pin GitHub Actions to immutable commit SHAs.
+    paths:
+      include:
+        - .github/workflows/*.yml
+        - .github/workflows/*.yaml
+    patterns:
+      - pattern: |
+          uses: $ACTION
+      - metavariable-regex:
+          metavariable: $ACTION
+          regex: ^[^@\s]+@v?[0-9]+(?:\.[0-9]+)?(?:\.[0-9]+)?$
+
+  - id: github-actions-require-workflow-permissions
+    languages: [yaml]
+    severity: WARNING
+    message: GitHub Actions workflows should declare top-level permissions.
+    paths:
+      include:
+        - .github/workflows/*.yml
+        - .github/workflows/*.yaml
+    patterns:
+      - pattern-not: |
+          permissions: ...
+      - pattern: |
+          on: ...
+          jobs: ...

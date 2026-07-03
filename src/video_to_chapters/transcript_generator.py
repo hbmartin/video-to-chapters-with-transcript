@@ -4,6 +4,8 @@ import json
 import os
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +17,10 @@ from .models import Database, Transcript, Video
 
 # Rough speaking-rate estimate used when word-level timing is unavailable
 WORDS_PER_SECOND = 3.0
+
+
+class TranscriptionTimeoutError(Exception):
+    """Raised when AssemblyAI transcription exceeds the app-level deadline."""
 
 
 class TranscriptSegment:
@@ -96,6 +102,26 @@ class TranscriptGenerator:
             audio_path.unlink(missing_ok=True)
             return None
 
+    def _transcribe_with_timeout(
+        self, audio_path: Path, config_aai: aai.TranscriptionConfig
+    ) -> aai.Transcript:
+        """Run AssemblyAI's blocking transcription call with a total deadline."""
+        if not self.transcriber:
+            raise RuntimeError("AssemblyAI transcriber is not configured")
+
+        timeout_seconds = config.assemblyai_transcription_timeout_seconds
+        executor = ThreadPoolExecutor(max_workers=1)
+        future = executor.submit(self.transcriber.transcribe, str(audio_path), config=config_aai)
+        try:
+            return future.result(timeout=timeout_seconds)
+        except FutureTimeout as e:
+            future.cancel()
+            raise TranscriptionTimeoutError(
+                f"AssemblyAI transcription exceeded {timeout_seconds:.0f}s timeout"
+            ) from e
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
+
     def generate_transcript_mock(self, video_id: int) -> Transcript | None:
         """Generate mock transcript for testing (when API is not available)."""
         logger.warning("Using mock transcript generation (API not called)")
@@ -131,6 +157,7 @@ class TranscriptGenerator:
         }
 
         # Save transcript to file
+        config.transcripts_dir.mkdir(parents=True, exist_ok=True)
         transcript_path = config.transcripts_dir / f"{video_id}_transcript.json"
         with open(transcript_path, "w") as f:
             json.dump(transcript_data, f, indent=2)
@@ -215,8 +242,8 @@ class TranscriptGenerator:
             )
 
             # transcribe() blocks until the transcript is completed or errored,
-            # so no additional polling is needed
-            transcript_response = self.transcriber.transcribe(str(audio_path), config=config_aai)
+            # so enforce an app-level deadline around the whole operation.
+            transcript_response = self._transcribe_with_timeout(audio_path, config_aai)
 
             if transcript_response.status == aai.TranscriptStatus.error:
                 logger.error(f"Transcription failed: {transcript_response.error}")
@@ -251,6 +278,7 @@ class TranscriptGenerator:
             }
 
             # Save to file
+            config.transcripts_dir.mkdir(parents=True, exist_ok=True)
             transcript_path = config.transcripts_dir / f"{video_id}_transcript.json"
             with open(transcript_path, "w") as f:
                 json.dump(transcript_data, f, indent=2)
@@ -307,10 +335,12 @@ class TranscriptGenerator:
         else:
             # Group words into segments based on timing
             current_segment_words = []
-            segment_start = 0
+            segment_start = None
 
             for word in words:
                 word_start = word.get("start", 0) / 1000  # Convert from ms to seconds
+                if segment_start is None:
+                    segment_start = word_start
 
                 # Check if we should start a new segment
                 if word_start >= segment_start + interval_seconds and current_segment_words:
@@ -329,7 +359,7 @@ class TranscriptGenerator:
             if current_segment_words:
                 segment_text = " ".join(w.get("text", "") for w in current_segment_words)
                 segment_end = current_segment_words[-1].get("end", 0) / 1000
-                segments.append(TranscriptSegment(segment_text, segment_start, segment_end))
+                segments.append(TranscriptSegment(segment_text, segment_start or 0, segment_end))
 
         return segments
 
@@ -340,7 +370,17 @@ class TranscriptGenerator:
 
         words = data.get("words", [])
         if not words:
-            return data.get("text", "")[:500]  # Return portion of full text if no word timing
+            utterance_text = []
+            for utterance in data.get("utterances", []):
+                utt_start = utterance.get("start", 0) / 1000
+                utt_end = utterance.get("end", 0) / 1000
+                if utt_start < end_time and utt_end > start_time:
+                    utterance_text.append(utterance.get("text", ""))
+
+            if utterance_text:
+                return " ".join(utterance_text)
+
+            return data.get("text", "")[:500]  # Return portion of full text if no timing data
 
         # Filter words within time range
         relevant_words = []

@@ -55,7 +55,7 @@ Run `video-to-chapters --help` for all commands and options.
 
 Copy `.env.example` to `.env` and fill in your API keys:
 
-```
+```dotenv
 ASSEMBLYAI_API_KEY=...
 GEMINI_API_KEY=...
 ```

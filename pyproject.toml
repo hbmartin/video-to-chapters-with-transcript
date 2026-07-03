@@ -16,6 +16,7 @@ dependencies = [
     "google-genai>=1.0.0",
     "rich>=13.0.0",
     "opencv-python-headless>=4.10.0",
+    "pycparser>=2.23,<3.0",
 ]
 
 [project.scripts]
