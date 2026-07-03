@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from src.video_to_chapters.config import Config
 
 
@@ -75,6 +77,35 @@ def test_config_validate_mock_mode_skips_api_key_warnings():
     config.gemini_api_key = ""
 
     assert config.validate() is True
+
+
+def test_config_validate_can_skip_api_keys_for_explicit_mock_cli_flag():
+    """The --mock CLI path can validate numeric config without requiring API keys."""
+    config = Config()
+    config.assemblyai_api_key = ""
+    config.gemini_api_key = ""
+
+    assert config.validate(require_api_keys=False) is True
+
+
+@pytest.mark.parametrize(
+    ("attr", "value"),
+    [
+        ("frame_interval_seconds", 0),
+        ("gemini_max_workers", 0),
+        ("gemini_request_timeout_seconds", 0),
+        ("assemblyai_transcription_timeout_seconds", -1),
+        ("visual_change_threshold", 1.1),
+        ("visual_change_threshold", -0.1),
+    ],
+)
+def test_config_validate_rejects_invalid_numeric_ranges(attr, value):
+    """Bad numeric config is rejected before clients consume it."""
+    config = Config()
+    config.mock_mode = True
+    setattr(config, attr, value)
+
+    assert config.validate() is False
 
 
 def test_config_does_not_create_directories_on_init(tmp_path):

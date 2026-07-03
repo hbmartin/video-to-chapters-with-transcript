@@ -69,12 +69,27 @@ class Config:
         self.frames_dir.mkdir(parents=True, exist_ok=True)
         self.transcripts_dir.mkdir(parents=True, exist_ok=True)
 
-    def validate(self) -> bool:
+    def validate(self, require_api_keys: bool = True) -> bool:
         """Validate configuration."""
-        if self.mock_mode:
-            return True
-
         is_valid = True
+
+        positive_numbers = {
+            "FRAME_INTERVAL_SECONDS": self.frame_interval_seconds,
+            "GEMINI_MAX_WORKERS": self.gemini_max_workers,
+            "GEMINI_REQUEST_TIMEOUT_SECONDS": self.gemini_request_timeout_seconds,
+            "ASSEMBLYAI_TRANSCRIPTION_TIMEOUT_SECONDS": self.assemblyai_transcription_timeout_seconds,
+        }
+        for name, value in positive_numbers.items():
+            if value <= 0:
+                logger.warning(f"{name} must be greater than 0")
+                is_valid = False
+
+        if not 0.0 <= self.visual_change_threshold <= 1.0:
+            logger.warning("VISUAL_CHANGE_THRESHOLD must be between 0.0 and 1.0")
+            is_valid = False
+
+        if self.mock_mode or not require_api_keys:
+            return is_valid
 
         if not self.assemblyai_api_key:
             logger.warning("ASSEMBLYAI_API_KEY not set in environment")

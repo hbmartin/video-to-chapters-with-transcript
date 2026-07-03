@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 
-from src.video_to_chapters.chapter_generator import ChapterGenerator
+from src.video_to_chapters.chapter_generator import ChapterGenerator, _fixed_interval_starts
 from src.video_to_chapters.gemini import ChapterSummary
 from src.video_to_chapters.models import Chapter, Database, Frame, Transcript, Video
 
@@ -92,6 +92,13 @@ def test_generate_chapters_fixed_interval(chapter_gen):
     assert chapters[0].end_time == 300
     assert chapters[1].start_time == 300
     assert chapters[1].end_time == 600
+
+
+@pytest.mark.parametrize("interval_seconds", [0, -1])
+def test_fixed_interval_starts_rejects_non_positive_interval(interval_seconds):
+    """Invalid intervals fail fast instead of hanging the boundary loop."""
+    with pytest.raises(ValueError, match="interval_seconds"):
+        _fixed_interval_starts(video_duration=600, interval_seconds=interval_seconds)
 
 
 def test_generate_chapters_fixed_interval_keeps_short_video_tail(chapter_gen):
