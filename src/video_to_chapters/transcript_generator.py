@@ -4,8 +4,7 @@ import json
 import os
 import subprocess
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
-from concurrent.futures import TimeoutError as FutureTimeout
+import time
 from pathlib import Path
 from typing import Any
 
@@ -55,8 +54,12 @@ class TranscriptGenerator:
 
         if not self.use_mock:
             if self.api_key:
-                aai.settings.api_key = self.api_key
-                self.transcriber = aai.Transcriber()
+                settings = aai.Settings(
+                    api_key=self.api_key,
+                    http_timeout=config.assemblyai_transcription_timeout_seconds,
+                    sync_http_timeout=config.assemblyai_transcription_timeout_seconds,
+                )
+                self.transcriber = aai.Transcriber(client=aai.Client(settings=settings))
             else:
                 logger.warning(
                     "ASSEMBLYAI_API_KEY is not configured; transcript generation will fail. "
@@ -105,22 +108,44 @@ class TranscriptGenerator:
     def _transcribe_with_timeout(
         self, audio_path: Path, config_aai: aai.TranscriptionConfig
     ) -> aai.Transcript:
-        """Run AssemblyAI's blocking transcription call with a total deadline."""
+        """Submit an AssemblyAI job and poll it with a total app deadline."""
         if not self.transcriber:
             raise RuntimeError("AssemblyAI transcriber is not configured")
 
         timeout_seconds = config.assemblyai_transcription_timeout_seconds
-        executor = ThreadPoolExecutor(max_workers=1)
-        future = executor.submit(self.transcriber.transcribe, str(audio_path), config=config_aai)
-        try:
-            return future.result(timeout=timeout_seconds)
-        except FutureTimeout as e:
-            future.cancel()
+        deadline = time.monotonic() + timeout_seconds
+        transcript = self.transcriber.submit(str(audio_path), config=config_aai)
+
+        return self._wait_for_transcript(transcript, deadline, timeout_seconds)
+
+    def _wait_for_transcript(
+        self, transcript: aai.Transcript, deadline: float, timeout_seconds: float
+    ) -> aai.Transcript:
+        """Poll transcript status without leaving unbounded SDK work running."""
+        terminal_statuses = (aai.TranscriptStatus.completed, aai.TranscriptStatus.error)
+        while transcript.status not in terminal_statuses:
+            remaining_seconds = self._remaining_transcription_seconds(deadline, timeout_seconds)
+            polling_interval = transcript._client.settings.polling_interval
+            time.sleep(min(polling_interval, remaining_seconds))
+            self._remaining_transcription_seconds(deadline, timeout_seconds)
+            transcript = self._refresh_transcript(transcript)
+
+        return transcript
+
+    def _remaining_transcription_seconds(self, deadline: float, timeout_seconds: float) -> float:
+        remaining_seconds = deadline - time.monotonic()
+        if remaining_seconds <= 0:
             raise TranscriptionTimeoutError(
                 f"AssemblyAI transcription exceeded {timeout_seconds:.0f}s timeout"
-            ) from e
-        finally:
-            executor.shutdown(wait=False, cancel_futures=True)
+            )
+        return remaining_seconds
+
+    def _refresh_transcript(self, transcript: aai.Transcript) -> aai.Transcript:
+        if not transcript.id:
+            raise RuntimeError("AssemblyAI transcript ID is missing")
+
+        response = aai.api.get_transcript(transcript._client.http_client, transcript.id)
+        return aai.Transcript.from_response(client=transcript._client, response=response)
 
     def generate_transcript_mock(self, video_id: int) -> Transcript | None:
         """Generate mock transcript for testing (when API is not available)."""
@@ -241,8 +266,7 @@ class TranscriptGenerator:
                 auto_chapters=auto_chapters,
             )
 
-            # transcribe() blocks until the transcript is completed or errored,
-            # so enforce an app-level deadline around the whole operation.
+            # submit() starts the job; local polling enforces the app-level deadline.
             transcript_response = self._transcribe_with_timeout(audio_path, config_aai)
 
             if transcript_response.status == aai.TranscriptStatus.error:

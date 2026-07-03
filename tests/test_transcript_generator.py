@@ -2,8 +2,10 @@
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
 
+import assemblyai as aai
 import pytest
 
 from src.video_to_chapters.models import Database, Transcript
@@ -159,25 +161,57 @@ def test_extract_audio_uses_unique_temp_files(generator, monkeypatch):
 
 
 def test_transcribe_with_timeout_raises_when_deadline_expires(generator, monkeypatch, tmp_path):
-    """The AssemblyAI blocking call is bounded by an app-level timeout."""
-    fake_future = MagicMock()
-    fake_future.result.side_effect = TimeoutError
-    fake_executor = MagicMock()
-    fake_executor.submit.return_value = fake_future
-    monkeypatch.setattr(
-        "src.video_to_chapters.transcript_generator.ThreadPoolExecutor",
-        MagicMock(return_value=fake_executor),
+    """Polling stops at the app-level timeout without leaving a worker thread alive."""
+    fake_transcript = SimpleNamespace(
+        id="transcript-id",
+        status=aai.TranscriptStatus.queued,
+        _client=SimpleNamespace(settings=SimpleNamespace(polling_interval=3.0)),
     )
     monkeypatch.setattr(
         "src.video_to_chapters.transcript_generator.config.assemblyai_transcription_timeout_seconds", 0.01
     )
+    monkeypatch.setattr(
+        "src.video_to_chapters.transcript_generator.time.monotonic",
+        MagicMock(side_effect=[0.0, 0.0, 0.02]),
+    )
+    fake_sleep = MagicMock()
+    monkeypatch.setattr("src.video_to_chapters.transcript_generator.time.sleep", fake_sleep)
     generator.transcriber = MagicMock()
+    generator.transcriber.submit.return_value = fake_transcript
 
     with pytest.raises(TranscriptionTimeoutError):
         generator._transcribe_with_timeout(tmp_path / "audio.wav", MagicMock())
 
-    fake_future.cancel.assert_called_once()
-    fake_executor.shutdown.assert_called_once_with(wait=False, cancel_futures=True)
+    generator.transcriber.submit.assert_called_once()
+    fake_sleep.assert_called_once_with(0.01)
+
+
+def test_transcribe_with_timeout_polls_until_completed(generator, monkeypatch, tmp_path):
+    """Submitted transcripts are refreshed until they reach a terminal status."""
+    queued = SimpleNamespace(
+        id="transcript-id",
+        status=aai.TranscriptStatus.queued,
+        _client=SimpleNamespace(settings=SimpleNamespace(polling_interval=3.0)),
+    )
+    completed = SimpleNamespace(status=aai.TranscriptStatus.completed)
+    monkeypatch.setattr(
+        "src.video_to_chapters.transcript_generator.config.assemblyai_transcription_timeout_seconds", 5
+    )
+    monkeypatch.setattr(
+        "src.video_to_chapters.transcript_generator.time.monotonic",
+        MagicMock(side_effect=[0.0, 0.0, 0.0]),
+    )
+    fake_sleep = MagicMock()
+    monkeypatch.setattr("src.video_to_chapters.transcript_generator.time.sleep", fake_sleep)
+    generator.transcriber = MagicMock()
+    generator.transcriber.submit.return_value = queued
+    generator._refresh_transcript = MagicMock(return_value=completed)
+
+    result = generator._transcribe_with_timeout(tmp_path / "audio.wav", MagicMock())
+
+    assert result is completed
+    fake_sleep.assert_called_once_with(3.0)
+    generator._refresh_transcript.assert_called_once_with(queued)
 
 
 def test_get_speaker_transcript_at_time(generator, tmp_path):
