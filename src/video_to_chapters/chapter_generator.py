@@ -16,6 +16,27 @@ def _cache_key(start_time: float, end_time: float) -> tuple:
     return (round(start_time, 3), round(end_time, 3))
 
 
+def _append_video_end(chapter_starts: list[float], video_duration: float) -> None:
+    """Append the true video end when it is after the final chapter start."""
+    if video_duration > chapter_starts[-1]:
+        chapter_starts.append(float(video_duration))
+
+
+def _fixed_interval_starts(video_duration: float, interval_seconds: int) -> list[float]:
+    """Return fixed chapter start/end boundaries, including short video tails."""
+    chapter_starts = [0.0]
+    if video_duration <= 0:
+        return chapter_starts
+
+    next_start = interval_seconds
+    while next_start < video_duration:
+        chapter_starts.append(float(next_start))
+        next_start += interval_seconds
+
+    _append_video_end(chapter_starts, video_duration)
+    return chapter_starts
+
+
 class ChapterGenerator:
     """Generate chapters based on visual changes and transcripts."""
 
@@ -153,12 +174,11 @@ class ChapterGenerator:
 
         # Create chapter boundaries
         chapter_starts = [0.0]  # Start with beginning of video
-        chapter_starts.extend([f.timestamp for f in scene_boundaries])
-
-        # Add video end if not already included
         video_duration = video.duration or (all_frames[-1].timestamp + config.frame_interval_seconds)
-        if chapter_starts[-1] < video_duration - 30:
-            chapter_starts.append(video_duration)
+        for frame in scene_boundaries:
+            if chapter_starts[-1] < frame.timestamp < video_duration:
+                chapter_starts.append(float(frame.timestamp))
+        _append_video_end(chapter_starts, video_duration)
 
         logger.info(f"Creating {len(chapter_starts) - 1} chapters")
 
@@ -196,25 +216,37 @@ class ChapterGenerator:
         return chapters
 
     def generate_chapters_fixed_interval(
-        self, video: Video, transcript: Transcript, interval_seconds: int = 300
+        self,
+        video: Video,
+        transcript: Transcript,
+        interval_seconds: int = 300,
+        summary_cache: SummaryCache | None = None,
     ) -> list[Chapter]:
         """Generate chapters at fixed time intervals."""
         chapters = []
         video_duration = video.duration or 600  # Default 10 min
 
-        chapter_starts = list(range(0, int(video_duration), interval_seconds))
-        if chapter_starts[-1] < video_duration - 30:
-            chapter_starts.append(video_duration)
+        chapter_starts = _fixed_interval_starts(video_duration, interval_seconds)
 
         for i in range(len(chapter_starts) - 1):
             start_time = chapter_starts[i]
-            end_time = chapter_starts[i + 1] if i < len(chapter_starts) - 1 else video_duration
+            end_time = chapter_starts[i + 1]
             chapter_number = i + 1
 
-            # Get transcript
-            transcript_text = self.transcript_gen.get_transcript_at_time(transcript, start_time, end_time)
+            # Prefer speaker-labeled transcript when available
+            transcript_text = self.transcript_gen.get_speaker_transcript_at_time(
+                transcript, start_time, end_time
+            ) or self.transcript_gen.get_transcript_at_time(transcript, start_time, end_time)
 
-            chapter = self._build_chapter(video.id, chapter_number, start_time, end_time, transcript_text, "")
+            chapter = self._build_chapter(
+                video.id,
+                chapter_number,
+                start_time,
+                end_time,
+                transcript_text,
+                "",
+                summary_cache,
+            )
             chapters.append(chapter)
 
         # Save to database
@@ -313,7 +345,7 @@ class ChapterGenerator:
             threshold = config.visual_change_threshold
 
         scene_boundaries = [
-            f for f in frames[1:] if f.visual_change_score and f.visual_change_score >= threshold
+            f for f in frames[1:] if f.visual_change_score is not None and f.visual_change_score >= threshold
         ]
 
         logger.info(f"Found {len(scene_boundaries)} scene boundaries with threshold {threshold}")
@@ -324,7 +356,7 @@ class ChapterGenerator:
         elif transcript:
             # Fall back to fixed intervals
             logger.info("No scene boundaries found, using fixed intervals")
-            return self.generate_chapters_fixed_interval(video, transcript)
+            return self.generate_chapters_fixed_interval(video, transcript, summary_cache=summary_cache)
         else:
             logger.warning("Cannot generate chapters without transcript")
             return []

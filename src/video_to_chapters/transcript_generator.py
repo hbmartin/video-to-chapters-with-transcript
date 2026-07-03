@@ -333,10 +333,12 @@ class TranscriptGenerator:
         else:
             # Group words into segments based on timing
             current_segment_words = []
-            segment_start = 0
+            segment_start = None
 
             for word in words:
                 word_start = word.get("start", 0) / 1000  # Convert from ms to seconds
+                if segment_start is None:
+                    segment_start = word_start
 
                 # Check if we should start a new segment
                 if word_start >= segment_start + interval_seconds and current_segment_words:
@@ -355,7 +357,7 @@ class TranscriptGenerator:
             if current_segment_words:
                 segment_text = " ".join(w.get("text", "") for w in current_segment_words)
                 segment_end = current_segment_words[-1].get("end", 0) / 1000
-                segments.append(TranscriptSegment(segment_text, segment_start, segment_end))
+                segments.append(TranscriptSegment(segment_text, segment_start or 0, segment_end))
 
         return segments
 
@@ -366,7 +368,17 @@ class TranscriptGenerator:
 
         words = data.get("words", [])
         if not words:
-            return data.get("text", "")[:500]  # Return portion of full text if no word timing
+            utterance_text = []
+            for utterance in data.get("utterances", []):
+                utt_start = utterance.get("start", 0) / 1000
+                utt_end = utterance.get("end", 0) / 1000
+                if utt_start < end_time and utt_end > start_time:
+                    utterance_text.append(utterance.get("text", ""))
+
+            if utterance_text:
+                return " ".join(utterance_text)
+
+            return data.get("text", "")[:500]  # Return portion of full text if no timing data
 
         # Filter words within time range
         relevant_words = []

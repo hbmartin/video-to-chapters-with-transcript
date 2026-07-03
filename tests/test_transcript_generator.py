@@ -88,6 +88,23 @@ def test_segments_with_word_timing(generator, tmp_path):
     assert segments[2].start_time == 240
 
 
+def test_segments_with_initial_silence_start_at_first_word(generator, tmp_path):
+    """Initial silence must not force the first segment to start at zero."""
+    words = [
+        {"text": "first", "start": 45_000, "end": 46_000},
+        {"text": "second", "start": 70_000, "end": 71_000},
+        {"text": "third", "start": 80_000, "end": 81_000},
+    ]
+    transcript = _write_transcript(tmp_path, {"text": "first second third", "words": words})
+
+    segments = generator.get_transcript_segments(transcript, interval_seconds=30)
+
+    assert len(segments) == 2
+    assert segments[0].start_time == 45
+    assert segments[0].text == "first second"
+    assert segments[1].start_time == 80
+
+
 def test_get_transcript_at_time(generator, tmp_path):
     """Words are filtered to the requested time range."""
     words = [
@@ -99,6 +116,22 @@ def test_get_transcript_at_time(generator, tmp_path):
 
     assert generator.get_transcript_at_time(transcript, 50, 100) == "middle"
     assert generator.get_transcript_at_time(transcript, 0, 300) == "early middle late"
+
+
+def test_get_transcript_at_time_uses_utterance_timing_without_words(generator, tmp_path):
+    """Without word timing, utterance timing is still used for chapter windows."""
+    data = {
+        "text": "opening target closing",
+        "words": [],
+        "utterances": [
+            {"text": "opening", "start": 0, "end": 10_000},
+            {"text": "target", "start": 60_000, "end": 65_000},
+            {"text": "closing", "start": 200_000, "end": 205_000},
+        ],
+    }
+    transcript = _write_transcript(tmp_path, data)
+
+    assert generator.get_transcript_at_time(transcript, 50, 100) == "target"
 
 
 def test_extract_audio_uses_unique_temp_files(generator, monkeypatch):

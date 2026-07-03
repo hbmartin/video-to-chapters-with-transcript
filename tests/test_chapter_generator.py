@@ -80,6 +80,7 @@ def test_generate_chapters_fixed_interval(chapter_gen):
     transcript = Transcript(id=1, video_id=1, file_path="/tmp/transcript.json", text="Full transcript")
 
     # Mock transcript generator methods
+    chapter_gen.transcript_gen.get_speaker_transcript_at_time = Mock(return_value="")
     chapter_gen.transcript_gen.get_transcript_at_time = Mock(return_value="Segment text")
 
     # Generate chapters every 5 minutes
@@ -91,6 +92,54 @@ def test_generate_chapters_fixed_interval(chapter_gen):
     assert chapters[0].end_time == 300
     assert chapters[1].start_time == 300
     assert chapters[1].end_time == 600
+
+
+def test_generate_chapters_fixed_interval_keeps_short_video_tail(chapter_gen):
+    """Sub-second videos still produce a 0-to-duration chapter."""
+    video = Video(id=1, file_path="/tmp/video.mp4", file_name="video.mp4", duration=0.5)
+    transcript = Transcript(id=1, video_id=1, file_path="/tmp/transcript.json", text="Full transcript")
+    chapter_gen.transcript_gen.get_speaker_transcript_at_time = Mock(return_value="")
+    chapter_gen.transcript_gen.get_transcript_at_time = Mock(return_value="Segment text")
+
+    chapters = chapter_gen.generate_chapters_fixed_interval(video, transcript, interval_seconds=300)
+
+    assert len(chapters) == 1
+    assert chapters[0].start_time == 0
+    assert chapters[0].end_time == 0.5
+
+
+def test_generate_chapters_fixed_interval_includes_short_tail(chapter_gen):
+    """The real video end is used even when the remaining tail is under 30 seconds."""
+    video = Video(id=1, file_path="/tmp/video.mp4", file_name="video.mp4", duration=610)
+    transcript = Transcript(id=1, video_id=1, file_path="/tmp/transcript.json", text="Full transcript")
+    chapter_gen.transcript_gen.get_speaker_transcript_at_time = Mock(return_value="")
+    chapter_gen.transcript_gen.get_transcript_at_time = Mock(return_value="Segment text")
+
+    chapters = chapter_gen.generate_chapters_fixed_interval(video, transcript, interval_seconds=300)
+
+    assert [chapter.start_time for chapter in chapters] == [0, 300, 600]
+    assert chapters[-1].end_time == 610
+
+
+def test_generate_chapters_fixed_interval_reuses_summary_cache(chapter_gen):
+    """Fixed-interval regeneration should reuse unchanged summaries."""
+    video = Video(id=1, file_path="/tmp/video.mp4", file_name="video.mp4", duration=300)
+    transcript = Transcript(id=1, video_id=1, file_path="/tmp/transcript.json", text="Full transcript")
+    chapter_gen.use_mock = False
+    chapter_gen.client = MagicMock()
+    chapter_gen.transcript_gen.get_speaker_transcript_at_time = Mock(return_value="")
+    chapter_gen.transcript_gen.get_transcript_at_time = Mock(return_value="Segment text")
+
+    chapters = chapter_gen.generate_chapters_fixed_interval(
+        video,
+        transcript,
+        interval_seconds=300,
+        summary_cache={(0.0, 300.0): ("Cached", "Cached summary", "cached segment")},
+    )
+
+    assert len(chapters) == 1
+    assert chapters[0].title == "Cached"
+    chapter_gen.client.generate_structured.assert_not_called()
 
 
 def test_generate_chapters_from_boundaries(chapter_gen):
@@ -208,6 +257,39 @@ def test_regenerate_chapters(chapter_gen):
 
     # Should find 1 scene boundary (frame 3 with score 0.7)
     # This creates 2 chapters
+    assert len(chapters) == 2
+
+
+def test_regenerate_chapters_keeps_zero_score_boundary(chapter_gen):
+    """Threshold 0.0 must include frames whose score is exactly 0.0."""
+    video = Video(id=1, file_path="/tmp/video.mp4", file_name="video.mp4", duration=60)
+    frames = [
+        Frame(id=1, video_id=1, timestamp=0, file_path="/tmp/frame1.jpg", visual_change_score=None),
+        Frame(id=2, video_id=1, timestamp=30, file_path="/tmp/frame2.jpg", visual_change_score=0.0),
+    ]
+    transcript = Transcript(id=1, video_id=1, file_path="/tmp/transcript.json", text="Full transcript")
+    mock_session = chapter_gen.db.__enter__.return_value
+    cache_query = MagicMock()
+    cache_query.filter_by().all.return_value = []
+    video_query = MagicMock()
+    video_query.filter_by().first.return_value = video
+    frame_query = MagicMock()
+    frame_query.filter_by().order_by().all.return_value = frames
+    transcript_query = MagicMock()
+    transcript_query.filter_by().first.return_value = transcript
+    mock_session.query.side_effect = [
+        cache_query,
+        MagicMock(filter_by=MagicMock(return_value=MagicMock(delete=MagicMock()))),
+        video_query,
+        frame_query,
+        transcript_query,
+        frame_query,
+    ]
+    chapter_gen.transcript_gen.get_transcript_at_time = Mock(return_value="Segment text")
+    chapter_gen.transcript_gen.get_speaker_transcript_at_time = Mock(return_value="")
+
+    chapters = chapter_gen.regenerate_chapters(video_id=1, threshold=0.0)
+
     assert len(chapters) == 2
 
 

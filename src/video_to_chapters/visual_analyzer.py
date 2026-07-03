@@ -74,6 +74,7 @@ class VisualAnalyzer:
         Uses SSIM + histogram comparison - free and local, so it scales to
         fine-grained frame sampling without any API cost.
         """
+        scores: dict[int, float] = {}
         for prev_frame, curr_frame in zip(frames, frames[1:], strict=False):
             if curr_frame.visual_change_score is not None:
                 continue
@@ -87,8 +88,12 @@ class VisualAnalyzer:
                     logger.error(f"Could not score frames at {prev_frame.timestamp}s/{curr_frame.timestamp}s")
                     continue
 
-            self._save_score(curr_frame, score)
+            curr_frame.visual_change_score = score
+            scores[curr_frame.id] = score
             logger.debug(f"Frame {curr_frame.timestamp}s: local change score {score:.2f}")
+
+        if scores:
+            self._save_scores(scores)
 
     # ------------------------------------------------------------------
     # Gemini boundary descriptions
@@ -104,11 +109,10 @@ class VisualAnalyzer:
             return f"Mock description of scene change at {frame2.timestamp:.0f}s (no API call made)"
 
         try:
-            img1 = Image.open(frame1.file_path)
-            img2 = Image.open(frame2.file_path)
-            result = self.client.generate_structured(
-                [BOUNDARY_DESCRIPTION_PROMPT, img1, img2], FrameChangeDescription
-            )
+            with Image.open(frame1.file_path) as img1, Image.open(frame2.file_path) as img2:
+                result = self.client.generate_structured(
+                    [BOUNDARY_DESCRIPTION_PROMPT, img1, img2], FrameChangeDescription
+                )
         except (GeminiError, OSError) as e:
             raise VisualAnalysisError(
                 f"Failed to describe frames at {frame1.timestamp}s/{frame2.timestamp}s: {e}"
@@ -163,8 +167,13 @@ class VisualAnalyzer:
                 if on_progress:
                     on_progress(done, len(pairs))
 
+        if descriptions:
+            self._save_descriptions(
+                {frame_id: description for frame_id, (_, description) in descriptions.items()}
+            )
+
         for frame, description in descriptions.values():
-            self._save_description(frame, description)
+            frame.visual_change_description = description
             logger.info(f"Boundary at {frame.timestamp}s: {description}")
 
         if failures:
@@ -204,7 +213,7 @@ class VisualAnalyzer:
 
         scene_boundaries = []
         for frame in frames[1:]:  # Skip first frame
-            if frame.visual_change_score and frame.visual_change_score >= threshold:
+            if frame.visual_change_score is not None and frame.visual_change_score >= threshold:
                 scene_boundaries.append(frame)
                 logger.info(f"Scene boundary at {frame.timestamp}s (score: {frame.visual_change_score:.2f})")
 
@@ -214,24 +223,23 @@ class VisualAnalyzer:
     # Persistence and stats
     # ------------------------------------------------------------------
 
-    def _save_score(self, frame: Frame, score: float) -> None:
-        """Persist a local change score for a frame."""
+    def _save_scores(self, scores: dict[int, float]) -> None:
+        """Persist local change scores in one database session."""
         with self.db as session:
-            db_frame = session.query(Frame).filter_by(id=frame.id).first()
-            if db_frame:
-                db_frame.visual_change_score = score
-                session.commit()
-        # Keep the in-memory instance consistent with the database
-        frame.visual_change_score = score
+            for frame_id, score in scores.items():
+                db_frame = session.query(Frame).filter_by(id=frame_id).first()
+                if db_frame:
+                    db_frame.visual_change_score = score
+            session.commit()
 
-    def _save_description(self, frame: Frame, description: str) -> None:
-        """Persist a boundary description for a frame."""
+    def _save_descriptions(self, descriptions: dict[int, str]) -> None:
+        """Persist boundary descriptions in one database session."""
         with self.db as session:
-            db_frame = session.query(Frame).filter_by(id=frame.id).first()
-            if db_frame:
-                db_frame.visual_change_description = description
-                session.commit()
-        frame.visual_change_description = description
+            for frame_id, description in descriptions.items():
+                db_frame = session.query(Frame).filter_by(id=frame_id).first()
+                if db_frame:
+                    db_frame.visual_change_description = description
+            session.commit()
 
     def get_visual_summary(self, frames: list[Frame]) -> dict[str, Any]:
         """Get summary statistics of visual changes."""

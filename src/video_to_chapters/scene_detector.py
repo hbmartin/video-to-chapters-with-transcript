@@ -29,7 +29,7 @@ class SceneDetector:
         if img is None:
             logger.error(f"Could not load image for comparison: {path}")
             return None
-        height = max(1, int(img.shape[0] * _COMPARISON_WIDTH / img.shape[1]))
+        height = max(7, int(img.shape[0] * _COMPARISON_WIDTH / img.shape[1]))
         return cv2.resize(img, (_COMPARISON_WIDTH, height))
 
     def _histogram_change(self, img1: np.ndarray, img2: np.ndarray) -> float:

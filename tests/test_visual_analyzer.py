@@ -69,6 +69,22 @@ def test_scene_detector_unreadable_image(tmp_path):
     assert SceneDetector().score_pair(path1, tmp_path / "missing.png") is None
 
 
+def test_scene_detector_extreme_aspect_ratio_does_not_trip_ssim(tmp_path):
+    """Very wide, short frames are resized to SSIM's minimum window size."""
+    import cv2
+
+    img = np.full((1, 128, 3), 128, dtype=np.uint8)
+    path1 = tmp_path / "wide1.png"
+    path2 = tmp_path / "wide2.png"
+    cv2.imwrite(str(path1), img)
+    cv2.imwrite(str(path2), img)
+
+    score = SceneDetector().score_pair(path1, path2)
+
+    assert score is not None
+    assert score < 0.1
+
+
 # ----------------------------------------------------------------------
 # VisualAnalyzer scoring
 # ----------------------------------------------------------------------
@@ -91,6 +107,32 @@ def test_score_all_frames_local(mock_database, tmp_path):
 
     assert frames[1].visual_change_score is not None
     assert frames[1].visual_change_score > 0.5
+
+
+def test_score_all_frames_batches_score_commit(mock_database, tmp_path):
+    """Multiple local scores are persisted with one session commit."""
+    analyzer = VisualAnalyzer(mock_database, use_mock=True)
+    analyzer.detector = MagicMock()
+    analyzer.detector.score_pair.side_effect = [0.2, 0.7]
+    db_frames = {
+        2: Frame(id=2, video_id=1, timestamp=30, file_path="/tmp/f2.jpg"),
+        3: Frame(id=3, video_id=1, timestamp=60, file_path="/tmp/f3.jpg"),
+    }
+    session = mock_database.__enter__.return_value
+    session.query().filter_by().first.side_effect = [db_frames[2], db_frames[3]]
+    frames = [
+        Frame(id=1, video_id=1, timestamp=0, file_path="/tmp/f1.jpg"),
+        Frame(id=2, video_id=1, timestamp=30, file_path="/tmp/f2.jpg"),
+        Frame(id=3, video_id=1, timestamp=60, file_path="/tmp/f3.jpg"),
+    ]
+
+    analyzer.score_all_frames(frames)
+
+    assert frames[1].visual_change_score == 0.2
+    assert frames[2].visual_change_score == 0.7
+    assert db_frames[2].visual_change_score == 0.2
+    assert db_frames[3].visual_change_score == 0.7
+    session.commit.assert_called_once()
 
 
 def test_score_all_frames_skips_unreadable(mock_database, tmp_path):
@@ -132,6 +174,16 @@ def test_detect_scene_boundaries(analyzer):
     assert boundaries[1].id == 5
 
 
+def test_detect_scene_boundaries_keeps_zero_score_at_zero_threshold(analyzer):
+    """A valid 0.0 score is still a boundary when the threshold is 0.0."""
+    frames = [
+        Frame(id=1, video_id=1, timestamp=0, file_path="/tmp/frame1.jpg", visual_change_score=None),
+        Frame(id=2, video_id=1, timestamp=10, file_path="/tmp/frame2.jpg", visual_change_score=0.0),
+    ]
+
+    assert analyzer.detect_scene_boundaries(frames, threshold=0.0) == [frames[1]]
+
+
 # ----------------------------------------------------------------------
 # Gemini boundary descriptions
 # ----------------------------------------------------------------------
@@ -145,7 +197,9 @@ def test_describe_frame_pair_with_api(mock_image, analyzer):
     analyzer.client.generate_structured.return_value = FrameChangeDescription(
         description="Scene transition detected"
     )
-    mock_image.open.return_value = MagicMock()
+    image_1 = MagicMock()
+    image_2 = MagicMock()
+    mock_image.open.side_effect = [image_1, image_2]
 
     frame1 = Frame(id=1, video_id=1, timestamp=0, file_path="/tmp/frame1.jpg")
     frame2 = Frame(id=2, video_id=1, timestamp=120, file_path="/tmp/frame2.jpg")
@@ -154,6 +208,8 @@ def test_describe_frame_pair_with_api(mock_image, analyzer):
 
     assert description == "Scene transition detected"
     analyzer.client.generate_structured.assert_called_once()
+    image_1.__exit__.assert_called_once()
+    image_2.__exit__.assert_called_once()
 
 
 @patch("src.video_to_chapters.visual_analyzer.Image")
@@ -192,6 +248,39 @@ def test_describe_boundaries_skips_failures(mock_image, analyzer):
     assert frames[1].visual_change_description is None
     # Boundary detection still works off the local score
     assert analyzer.detect_scene_boundaries(frames, threshold=0.5) == [frames[1]]
+
+
+@patch("src.video_to_chapters.visual_analyzer.Image")
+def test_describe_boundaries_batches_description_commit(mock_image, analyzer):
+    """Successful descriptions are saved in one database commit."""
+    analyzer.use_mock = False
+    analyzer.client = MagicMock()
+    analyzer.client.generate_structured.side_effect = [
+        FrameChangeDescription(description="first"),
+        FrameChangeDescription(description="second"),
+    ]
+    analyzer.max_workers = 1
+    mock_image.open.return_value = MagicMock()
+    db_frames = {
+        2: Frame(id=2, video_id=1, timestamp=30, file_path="/tmp/f2.jpg"),
+        3: Frame(id=3, video_id=1, timestamp=60, file_path="/tmp/f3.jpg"),
+    }
+    session = analyzer.db.__enter__.return_value
+    session.query().filter_by().first.side_effect = [db_frames[2], db_frames[3]]
+    frames = [
+        Frame(id=1, video_id=1, timestamp=0, file_path="/tmp/f1.jpg"),
+        Frame(id=2, video_id=1, timestamp=30, file_path="/tmp/f2.jpg", visual_change_score=0.9),
+        Frame(id=3, video_id=1, timestamp=60, file_path="/tmp/f3.jpg", visual_change_score=0.8),
+    ]
+
+    described = analyzer.describe_boundaries(frames, threshold=0.5)
+
+    assert described == 2
+    assert frames[1].visual_change_description == "first"
+    assert frames[2].visual_change_description == "second"
+    assert db_frames[2].visual_change_description == "first"
+    assert db_frames[3].visual_change_description == "second"
+    session.commit.assert_called_once()
 
 
 def test_describe_boundaries_only_calls_api_for_boundaries(analyzer):
