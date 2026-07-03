@@ -1,7 +1,7 @@
 """Output formatting for various platforms."""
 
-from typing import List
 from loguru import logger
+
 from .models import Chapter
 
 
@@ -9,7 +9,7 @@ class OutputFormatter:
     """Format chapters for different platforms."""
 
     @staticmethod
-    def format_youtube(chapters: List[Chapter]) -> str:
+    def format_youtube(chapters: list[Chapter]) -> str:
         """Format chapters for YouTube description."""
         if not chapters:
             return ""
@@ -37,7 +37,7 @@ class OutputFormatter:
         return output
 
     @staticmethod
-    def format_vimeo(chapters: List[Chapter]) -> str:
+    def format_vimeo(chapters: list[Chapter]) -> str:
         """Format chapters for Vimeo description."""
         if not chapters:
             return ""
@@ -66,7 +66,7 @@ class OutputFormatter:
         return output
 
     @staticmethod
-    def format_spotify(chapters: List[Chapter]) -> str:
+    def format_spotify(chapters: list[Chapter]) -> str:
         """Format chapters for Spotify/Podcast platforms."""
         if not chapters:
             return ""
@@ -88,33 +88,32 @@ class OutputFormatter:
         return output
 
     @staticmethod
-    def format_json(chapters: List[Chapter]) -> dict:
+    def format_json(chapters: list[Chapter]) -> dict:
         """Format chapters as JSON for programmatic use."""
         if not chapters:
             return {"chapters": []}
 
         chapters_data = []
         for chapter in chapters:
-            chapters_data.append({
-                "number": chapter.chapter_number,
-                "title": chapter.title,
-                "start_time": chapter.start_time,
-                "end_time": chapter.end_time,
-                "timestamp": chapter.timestamp_formatted,
-                "summary": chapter.summary,
-                "transcript_segment": chapter.transcript_segment
-            })
+            chapters_data.append(
+                {
+                    "number": chapter.chapter_number,
+                    "title": chapter.title,
+                    "start_time": chapter.start_time,
+                    "end_time": chapter.end_time,
+                    "timestamp": chapter.timestamp_formatted,
+                    "summary": chapter.summary,
+                    "transcript_segment": chapter.transcript_segment,
+                }
+            )
 
-        output = {
-            "total_chapters": len(chapters),
-            "chapters": chapters_data
-        }
+        output = {"total_chapters": len(chapters), "chapters": chapters_data}
 
         logger.info("Generated JSON format chapters")
         return output
 
     @staticmethod
-    def format_markdown(chapters: List[Chapter]) -> str:
+    def format_markdown(chapters: list[Chapter]) -> str:
         """Format chapters as Markdown."""
         if not chapters:
             return ""
@@ -136,7 +135,7 @@ class OutputFormatter:
         return output
 
     @staticmethod
-    def format_srt(chapters: List[Chapter]) -> str:
+    def format_srt(chapters: list[Chapter]) -> str:
         """Format chapters as SRT subtitle file."""
         if not chapters:
             return ""
@@ -169,7 +168,7 @@ class OutputFormatter:
         return f"{hours:02d}:{minutes:02d}:{secs:02d},{millis:03d}"
 
     @staticmethod
-    def format_plain_text(chapters: List[Chapter]) -> str:
+    def format_plain_text(chapters: list[Chapter]) -> str:
         """Format chapters as plain text."""
         if not chapters:
             return ""
@@ -188,7 +187,7 @@ class OutputFormatter:
         return output
 
     @staticmethod
-    def print_all_formats(chapters: List[Chapter]) -> None:
+    def print_all_formats(chapters: list[Chapter]) -> None:
         """Print chapters in all available formats."""
         if not chapters:
             logger.warning("No chapters to format")

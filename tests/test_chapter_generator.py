@@ -1,9 +1,12 @@
 """Tests for chapter generator."""
 
+from unittest.mock import MagicMock, Mock
+
 import pytest
-from unittest.mock import Mock, patch, MagicMock
-from src.video_to_podcast.chapter_generator import ChapterGenerator
-from src.video_to_podcast.models import Video, Chapter, Frame, Transcript, Database
+
+from src.video_to_chapters.chapter_generator import ChapterGenerator
+from src.video_to_chapters.gemini import ChapterSummary
+from src.video_to_chapters.models import Chapter, Database, Frame, Transcript, Video
 
 
 @pytest.fixture
@@ -19,8 +22,8 @@ def mock_database():
 
 @pytest.fixture
 def chapter_gen(mock_database):
-    """Create chapter generator with mock database."""
-    return ChapterGenerator(mock_database)
+    """Create chapter generator with mock database (explicit mock mode)."""
+    return ChapterGenerator(mock_database, use_mock=True)
 
 
 def test_create_chapter_mock(chapter_gen):
@@ -30,7 +33,7 @@ def test_create_chapter_mock(chapter_gen):
         chapter_number=1,
         start_time=0,
         end_time=120,
-        transcript_text="This is test transcript content for the chapter."
+        transcript_text="This is test transcript content for the chapter.",
     )
 
     assert chapter.video_id == 1
@@ -44,36 +47,31 @@ def test_create_chapter_mock(chapter_gen):
 
 def test_generate_chapter_summary_mock(chapter_gen):
     """Test mock summary generation."""
-    chapter_gen.model = None  # No API
-
     result = chapter_gen.generate_chapter_summary(
-        transcript_text="Test transcript",
-        visual_description="Scene change",
-        chapter_number=5
+        transcript_text="Test transcript", visual_description="Scene change", chapter_number=5
     )
 
-    assert result['title'] == "Chapter 5"
-    assert "Test transcript" in result['summary']
+    assert result["title"] == "Chapter 5"
+    assert "Test transcript" in result["summary"]
 
 
-@patch('src.video_to_podcast.chapter_generator.genai')
-def test_generate_chapter_summary_with_api(mock_genai, chapter_gen):
-    """Test summary generation with mocked API."""
-    # Setup mock
-    mock_model = MagicMock()
-    mock_response = MagicMock()
-    mock_response.text = "TITLE: Introduction to Topic\nSUMMARY: This chapter introduces the main concepts."
-    mock_model.generate_content.return_value = mock_response
-    chapter_gen.model = mock_model
+def test_generate_chapter_summary_with_api(chapter_gen):
+    """Test summary generation with mocked Gemini client."""
+    chapter_gen.use_mock = False
+    chapter_gen.client = MagicMock()
+    chapter_gen.client.generate_structured.return_value = ChapterSummary(
+        title="Introduction to Topic",
+        summary="This chapter introduces the main concepts.",
+    )
 
     result = chapter_gen.generate_chapter_summary(
         transcript_text="Welcome to our presentation about...",
         visual_description="Presenter on stage",
-        chapter_number=1
+        chapter_number=1,
     )
 
-    assert result['title'] == "Introduction to Topic"
-    assert result['summary'] == "This chapter introduces the main concepts."
+    assert result["title"] == "Introduction to Topic"
+    assert result["summary"] == "This chapter introduces the main concepts."
 
 
 def test_generate_chapters_fixed_interval(chapter_gen):
@@ -101,19 +99,39 @@ def test_generate_chapters_from_boundaries(chapter_gen):
     transcript = Transcript(id=1, video_id=1, file_path="/tmp/transcript.json", text="Full transcript")
 
     scene_boundaries = [
-        Frame(id=2, video_id=1, timestamp=120, file_path="/tmp/frame2.jpg",
-              visual_change_description="Scene change to outdoor"),
-        Frame(id=4, video_id=1, timestamp=360, file_path="/tmp/frame4.jpg",
-              visual_change_description="New speaker appears"),
+        Frame(
+            id=2,
+            video_id=1,
+            timestamp=120,
+            file_path="/tmp/frame2.jpg",
+            visual_change_description="Scene change to outdoor",
+        ),
+        Frame(
+            id=4,
+            video_id=1,
+            timestamp=360,
+            file_path="/tmp/frame4.jpg",
+            visual_change_description="New speaker appears",
+        ),
     ]
 
     all_frames = [
         Frame(id=1, video_id=1, timestamp=0, file_path="/tmp/frame1.jpg"),
-        Frame(id=2, video_id=1, timestamp=120, file_path="/tmp/frame2.jpg",
-              visual_change_description="Scene change to outdoor"),
+        Frame(
+            id=2,
+            video_id=1,
+            timestamp=120,
+            file_path="/tmp/frame2.jpg",
+            visual_change_description="Scene change to outdoor",
+        ),
         Frame(id=3, video_id=1, timestamp=240, file_path="/tmp/frame3.jpg"),
-        Frame(id=4, video_id=1, timestamp=360, file_path="/tmp/frame4.jpg",
-              visual_change_description="New speaker appears"),
+        Frame(
+            id=4,
+            video_id=1,
+            timestamp=360,
+            file_path="/tmp/frame4.jpg",
+            visual_change_description="New speaker appears",
+        ),
         Frame(id=5, video_id=1, timestamp=480, file_path="/tmp/frame5.jpg"),
     ]
 
@@ -123,9 +141,7 @@ def test_generate_chapters_from_boundaries(chapter_gen):
 
     # Mock transcript generator
     chapter_gen.transcript_gen.get_transcript_at_time = Mock(return_value="Segment text")
-
-    # Mock model for summary generation
-    chapter_gen.model = None  # Use mock summaries
+    chapter_gen.transcript_gen.get_speaker_transcript_at_time = Mock(return_value="")
 
     chapters = chapter_gen.generate_chapters_from_boundaries(video, scene_boundaries, transcript)
 
@@ -144,14 +160,10 @@ def test_regenerate_chapters(chapter_gen):
     video = Video(id=1, file_path="/tmp/video.mp4", file_name="video.mp4", duration=600)
 
     frames = [
-        Frame(id=1, video_id=1, timestamp=0, file_path="/tmp/frame1.jpg",
-              visual_change_score=None),
-        Frame(id=2, video_id=1, timestamp=120, file_path="/tmp/frame2.jpg",
-              visual_change_score=0.3),
-        Frame(id=3, video_id=1, timestamp=240, file_path="/tmp/frame3.jpg",
-              visual_change_score=0.7),
-        Frame(id=4, video_id=1, timestamp=360, file_path="/tmp/frame4.jpg",
-              visual_change_score=0.4),
+        Frame(id=1, video_id=1, timestamp=0, file_path="/tmp/frame1.jpg", visual_change_score=None),
+        Frame(id=2, video_id=1, timestamp=120, file_path="/tmp/frame2.jpg", visual_change_score=0.3),
+        Frame(id=3, video_id=1, timestamp=240, file_path="/tmp/frame3.jpg", visual_change_score=0.7),
+        Frame(id=4, video_id=1, timestamp=360, file_path="/tmp/frame4.jpg", visual_change_score=0.4),
     ]
 
     transcript = Transcript(id=1, video_id=1, file_path="/tmp/transcript.json", text="Full transcript")
@@ -174,16 +186,22 @@ def test_regenerate_chapters(chapter_gen):
     transcript_query = MagicMock()
     transcript_query.filter_by().first.return_value = transcript
 
+    # Snapshot query for the summary cache (no prior chapters)
+    cache_query = MagicMock()
+    cache_query.filter_by().all.return_value = []
+
     mock_session.query.side_effect = [
+        cache_query,  # Snapshot existing summaries
         MagicMock(filter_by=MagicMock(return_value=MagicMock(delete=MagicMock()))),  # Delete chapters
         video_query,
         frame_query,
         transcript_query,
-        frame_query  # For generate_chapters_from_boundaries
+        frame_query,  # For generate_chapters_from_boundaries
     ]
 
     # Mock transcript generator
     chapter_gen.transcript_gen.get_transcript_at_time = Mock(return_value="Segment text")
+    chapter_gen.transcript_gen.get_speaker_transcript_at_time = Mock(return_value="")
 
     # Regenerate with threshold of 0.6
     chapters = chapter_gen.regenerate_chapters(video_id=1, threshold=0.6)
@@ -193,13 +211,103 @@ def test_regenerate_chapters(chapter_gen):
     assert len(chapters) == 2
 
 
+def test_build_chapter_reuses_cached_summary(chapter_gen):
+    """Unchanged boundaries reuse the previous AI summary without an API call."""
+    chapter_gen.use_mock = False
+    chapter_gen.client = MagicMock()
+    cache = {(0.0, 120.0): ("Cached Title", "Cached summary", "cached segment")}
+
+    chapter = chapter_gen._build_chapter(
+        video_id=1,
+        chapter_number=1,
+        start_time=0.0,
+        end_time=120.0,
+        transcript_text="some transcript",
+        visual_desc="",
+        summary_cache=cache,
+    )
+
+    assert chapter.title == "Cached Title"
+    assert chapter.summary == "Cached summary"
+    assert chapter.transcript_segment == "cached segment"
+    chapter_gen.client.generate_structured.assert_not_called()
+
+
+def test_build_chapter_cache_miss_calls_api(chapter_gen):
+    """A new time range is summarized fresh even when a cache is present."""
+    chapter_gen.use_mock = False
+    chapter_gen.client = MagicMock()
+    chapter_gen.client.generate_structured.return_value = ChapterSummary(
+        title="New Title", summary="New summary"
+    )
+    cache = {(0.0, 120.0): ("Cached Title", "Cached summary", "cached segment")}
+
+    chapter = chapter_gen._build_chapter(
+        video_id=1,
+        chapter_number=2,
+        start_time=120.0,
+        end_time=300.0,
+        transcript_text="some transcript",
+        visual_desc="",
+        summary_cache=cache,
+    )
+
+    assert chapter.title == "New Title"
+    chapter_gen.client.generate_structured.assert_called_once()
+
+
+def test_generate_chapters_from_assemblyai(chapter_gen):
+    """AssemblyAI auto-chapters convert to Chapter rows without any Gemini call."""
+    video = Video(id=1, file_path="/tmp/video.mp4", file_name="video.mp4", duration=600)
+    transcript = Transcript(id=1, video_id=1, file_path="/tmp/transcript.json", text="t")
+
+    chapter_gen.transcript_gen.get_auto_chapters = Mock(
+        return_value=[
+            {
+                "headline": "Introduction",
+                "summary": "The opening.",
+                "gist": "intro",
+                "start": 0,
+                "end": 120_000,
+            },
+            {
+                "headline": "Deep dive",
+                "summary": "The details.",
+                "gist": "details",
+                "start": 120_000,
+                "end": 600_000,
+            },
+        ]
+    )
+
+    chapters = chapter_gen.generate_chapters_from_assemblyai(video, transcript)
+
+    assert len(chapters) == 2
+    assert chapters[0].title == "Introduction"
+    assert chapters[0].start_time == 0
+    assert chapters[0].end_time == 120
+    assert chapters[1].start_time == 120
+    assert chapters[1].end_time == 600
+
+
+def test_generate_chapters_from_assemblyai_empty(chapter_gen):
+    """Missing auto-chapters yields an empty result with a warning, not a crash."""
+    video = Video(id=1, file_path="/tmp/video.mp4", file_name="video.mp4", duration=600)
+    transcript = Transcript(id=1, video_id=1, file_path="/tmp/transcript.json", text="t")
+    chapter_gen.transcript_gen.get_auto_chapters = Mock(return_value=[])
+
+    assert chapter_gen.generate_chapters_from_assemblyai(video, transcript) == []
+
+
 def test_get_chapters_for_video(chapter_gen):
     """Test retrieving chapters for a video."""
     mock_chapters = [
-        Chapter(video_id=1, chapter_number=1, start_time=0, end_time=120,
-                title="Chapter 1", summary="Summary 1"),
-        Chapter(video_id=1, chapter_number=2, start_time=120, end_time=240,
-                title="Chapter 2", summary="Summary 2"),
+        Chapter(
+            video_id=1, chapter_number=1, start_time=0, end_time=120, title="Chapter 1", summary="Summary 1"
+        ),
+        Chapter(
+            video_id=1, chapter_number=2, start_time=120, end_time=240, title="Chapter 2", summary="Summary 2"
+        ),
     ]
 
     mock_session = chapter_gen.db.__enter__.return_value

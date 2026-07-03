@@ -1,0 +1,78 @@
+"""Configuration management for video chapter generator."""
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from dotenv import load_dotenv
+from loguru import logger
+
+# Load environment variables
+load_dotenv()
+
+
+def _env(name: str, default: str) -> str:
+    return os.getenv(name, default)
+
+
+@dataclass
+class Config:
+    """Application configuration.
+
+    Environment variables are read at instantiation time (via default
+    factories), not at import time, so tests and callers can override them.
+    """
+
+    # API Keys
+    assemblyai_api_key: str = field(default_factory=lambda: _env("ASSEMBLYAI_API_KEY", ""))
+    gemini_api_key: str = field(default_factory=lambda: _env("GEMINI_API_KEY", ""))
+
+    # Gemini model used for frame descriptions and chapter summaries
+    gemini_model: str = field(default_factory=lambda: _env("GEMINI_MODEL", "gemini-2.5-flash"))
+
+    # Explicit opt-in to fake data when no API keys are available (testing only)
+    mock_mode: bool = field(default_factory=lambda: _env("MOCK_MODE", "").lower() in ("1", "true", "yes"))
+
+    # Database
+    database_path: str = field(default_factory=lambda: _env("DATABASE_PATH", "video_chapters.db"))
+
+    # Frame extraction. Scene scoring is local (free), so sampling can be much
+    # finer than when every pair cost an API call.
+    frame_interval_seconds: int = field(default_factory=lambda: int(_env("FRAME_INTERVAL_SECONDS", "30")))
+
+    # Visual change detection
+    visual_change_threshold: float = 0.5  # Default threshold for scene changes
+
+    # Concurrent Gemini calls for boundary descriptions and chapter summaries
+    gemini_max_workers: int = field(default_factory=lambda: int(_env("GEMINI_MAX_WORKERS", "4")))
+
+    # Output paths
+    output_dir: Path = field(default_factory=lambda: Path(_env("OUTPUT_DIR", "./output")))
+    frames_dir: Path = field(default_factory=lambda: Path(_env("FRAMES_DIR", "./output/frames")))
+    transcripts_dir: Path = field(
+        default_factory=lambda: Path(_env("TRANSCRIPTS_DIR", "./output/transcripts"))
+    )
+
+    def __post_init__(self):
+        """Create output directories if they don't exist."""
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        self.frames_dir.mkdir(parents=True, exist_ok=True)
+        self.transcripts_dir.mkdir(parents=True, exist_ok=True)
+
+    def validate(self) -> bool:
+        """Validate configuration."""
+        is_valid = True
+
+        if not self.assemblyai_api_key:
+            logger.warning("ASSEMBLYAI_API_KEY not set in environment")
+            is_valid = False
+
+        if not self.gemini_api_key:
+            logger.warning("GEMINI_API_KEY not set in environment")
+            is_valid = False
+
+        return is_valid
+
+
+# Global config instance
+config = Config()

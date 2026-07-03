@@ -1,13 +1,14 @@
 """Frame extraction module for video analysis."""
 
+from collections.abc import Callable
 from pathlib import Path
-from typing import List, Optional, Tuple
+
 import cv2
-from PIL import Image
 import numpy as np
 from loguru import logger
-from .models import Video, Frame, Database
+
 from .config import config
+from .models import Database, Frame, Video
 
 
 class FrameExtractor:
@@ -18,7 +19,7 @@ class FrameExtractor:
         self.db = database
         self.interval_seconds = config.frame_interval_seconds
 
-    def extract_frame_at_time(self, video_path: Path, timestamp: float) -> Optional[Path]:
+    def extract_frame_at_time(self, video_path: Path, timestamp: float) -> Path | None:
         """Extract a single frame at specified timestamp."""
         cap = None
         try:
@@ -51,8 +52,17 @@ class FrameExtractor:
             if cap:
                 cap.release()
 
-    def extract_frames(self, video_or_id) -> List[Frame]:
-        """Extract frames from video at regular intervals."""
+    def extract_frames(
+        self,
+        video_or_id,
+        on_progress: Callable[[int, int], None] | None = None,
+    ) -> list[Frame]:
+        """Extract frames from video at regular intervals.
+
+        Args:
+            video_or_id: Video instance or ID.
+            on_progress: Optional callback invoked as (done, total) per frame.
+        """
         # Handle both video object and video ID
         if isinstance(video_or_id, int):
             video_id = video_or_id
@@ -60,7 +70,7 @@ class FrameExtractor:
             # Try to get ID without triggering session error
             try:
                 video_id = video_or_id.id
-            except:
+            except Exception:
                 # If that fails, search by file path
                 with self.db as session:
                     video_temp = session.query(Video).filter_by(file_path=video_or_id.file_path).first()
@@ -106,16 +116,14 @@ class FrameExtractor:
             logger.info(f"Extracting {len(timestamps)} frames at {self.interval_seconds}s intervals")
 
             # Extract frames
-            for timestamp in timestamps:
+            for idx, timestamp in enumerate(timestamps, 1):
                 frame_path = self.extract_frame_at_time(video_path, timestamp)
+                if on_progress:
+                    on_progress(idx, len(timestamps))
                 if frame_path:
                     # Save frame record to database
                     with self.db as session:
-                        frame = Frame(
-                            video_id=video_id,
-                            timestamp=timestamp,
-                            file_path=str(frame_path)
-                        )
+                        frame = Frame(video_id=video_id, timestamp=timestamp, file_path=str(frame_path))
                         session.add(frame)
                         session.commit()
                         frames.append(frame)
@@ -154,6 +162,7 @@ class FrameExtractor:
 
             # Calculate structural similarity
             from skimage.metrics import structural_similarity as ssim
+
             similarity = ssim(gray1, gray2)
 
             return similarity
@@ -162,7 +171,7 @@ class FrameExtractor:
             logger.error(f"Error comparing frames: {e}")
             return 0.0
 
-    def get_frame_histogram(self, frame_path: Path) -> Optional[np.ndarray]:
+    def get_frame_histogram(self, frame_path: Path) -> np.ndarray | None:
         """Get color histogram of a frame for comparison."""
         try:
             img = cv2.imread(str(frame_path))
@@ -185,18 +194,17 @@ class FrameExtractor:
             logger.error(f"Error calculating histogram: {e}")
             return None
 
-    def detect_scene_changes_simple(self, frames: List[Frame], threshold: float = 0.7) -> List[Tuple[int, float]]:
+    def detect_scene_changes_simple(
+        self, frames: list[Frame], threshold: float = 0.7
+    ) -> list[tuple[int, float]]:
         """Detect scene changes using simple frame comparison."""
         scene_changes = []
 
         for i in range(1, len(frames)):
-            prev_frame = frames[i-1]
+            prev_frame = frames[i - 1]
             curr_frame = frames[i]
 
-            similarity = self.compare_frames(
-                Path(prev_frame.file_path),
-                Path(curr_frame.file_path)
-            )
+            similarity = self.compare_frames(Path(prev_frame.file_path), Path(curr_frame.file_path))
 
             # Calculate change score (inverse of similarity)
             change_score = 1.0 - similarity
@@ -207,7 +215,7 @@ class FrameExtractor:
 
         return scene_changes
 
-    def get_frames_for_video(self, video_id: int) -> List[Frame]:
+    def get_frames_for_video(self, video_id: int) -> list[Frame]:
         """Get all frames for a video from database."""
         with self.db as session:
             return session.query(Frame).filter_by(video_id=video_id).order_by(Frame.timestamp).all()

@@ -1,8 +1,7 @@
 """Tests for output formatter."""
 
-import pytest
-from src.video_to_podcast.output_formatter import OutputFormatter
-from src.video_to_podcast.models import Chapter
+from src.video_to_chapters.models import Chapter
+from src.video_to_chapters.output_formatter import OutputFormatter
 
 
 def create_test_chapters():
@@ -15,7 +14,7 @@ def create_test_chapters():
             end_time=120,
             title="Introduction",
             summary="Overview of the main topics.",
-            transcript_segment="Welcome to our presentation..."
+            transcript_segment="Welcome to our presentation...",
         ),
         Chapter(
             video_id=1,
@@ -24,7 +23,7 @@ def create_test_chapters():
             end_time=300,
             title="Main Content",
             summary="Deep dive into the subject matter.",
-            transcript_segment="Let's explore the details..."
+            transcript_segment="Let's explore the details...",
         ),
         Chapter(
             video_id=1,
@@ -33,8 +32,8 @@ def create_test_chapters():
             end_time=420,
             title="Conclusion",
             summary="Wrapping up and key takeaways.",
-            transcript_segment="In summary..."
-        )
+            transcript_segment="In summary...",
+        ),
     ]
 
 
@@ -100,7 +99,7 @@ def test_format_srt():
     chapters = create_test_chapters()
     output = OutputFormatter.format_srt(chapters)
 
-    lines = output.strip().split('\n')
+    lines = output.strip().split("\n")
     assert lines[0] == "1"
     assert "00:00:00,000 --> 00:02:00,000" in lines[1]
     assert lines[2] == "Introduction"
@@ -138,7 +137,7 @@ def test_timestamp_formatted():
         start_time=3665,  # 1 hour, 1 minute, 5 seconds
         end_time=3700,
         title="Test",
-        summary="Test summary"
+        summary="Test summary",
     )
     assert chapter.timestamp_formatted == "01:01:05"
 
@@ -149,7 +148,7 @@ def test_timestamp_formatted():
         start_time=125,  # 2 minutes, 5 seconds
         end_time=200,
         title="Test",
-        summary="Test summary"
+        summary="Test summary",
     )
     assert chapter.timestamp_formatted == "02:05"
 
