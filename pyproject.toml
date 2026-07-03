@@ -14,9 +14,9 @@ dependencies = [
     "python-dotenv>=1.0.1",
     "scikit-image>=0.24.0",
     "google-genai>=1.0.0",
+    "httpx>=0.28.1",
     "rich>=13.0.0",
     "opencv-python-headless>=4.10.0",
-    "pycparser>=2.23,<3.0",
 ]
 
 [project.scripts]
@@ -31,6 +31,11 @@ dev = [
 [build-system]
 requires = ["uv_build>=0.8.23,<0.9.0"]
 build-backend = "uv_build"
+
+[tool.uv]
+constraint-dependencies = [
+    "pycparser>=2.23,<3.0",
+]
 
 [tool.uv.build-backend]
 module-name = "video_to_chapters"

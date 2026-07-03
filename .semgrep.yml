@@ -18,7 +18,27 @@ rules:
           uses: $ACTION
       - metavariable-regex:
           metavariable: $ACTION
-          regex: ^[^@\s]+@v?[0-9]+(?:\.[0-9]+)?(?:\.[0-9]+)?$
+          regex: ^[^@\s]+@(?![0-9a-fA-F]{40}$)[^@\s]+$
+
+  - id: python-fixed-interval-requires-positive-step
+    languages: [python]
+    severity: ERROR
+    message: Validate fixed chapter intervals before using them in boundary loops.
+    paths:
+      include:
+        - src/video_to_chapters/chapter_generator.py
+    patterns:
+      - pattern: |
+          def _fixed_interval_starts($VIDEO_DURATION, $INTERVAL_SECONDS):
+              ...
+              while $NEXT_START < $VIDEO_DURATION:
+                  ...
+      - pattern-not: |
+          def _fixed_interval_starts($VIDEO_DURATION, $INTERVAL_SECONDS):
+              ...
+              if $INTERVAL_SECONDS <= 0:
+                  ...
+              ...
 
   - id: github-actions-require-workflow-permissions
     languages: [yaml]
