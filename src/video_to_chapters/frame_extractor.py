@@ -37,6 +37,7 @@ class FrameExtractor:
                 return None
 
             # Generate output path
+            config.frames_dir.mkdir(parents=True, exist_ok=True)
             output_path = config.frames_dir / f"frame_{video_path.stem}_{timestamp:.0f}s.jpg"
 
             # Save frame

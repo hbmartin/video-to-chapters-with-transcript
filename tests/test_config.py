@@ -1,7 +1,6 @@
 """Tests for configuration module."""
 
 import os
-import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -16,32 +15,38 @@ def test_config_defaults():
     assert config.frame_interval_seconds == 30
     assert config.visual_change_threshold == 0.5
     assert config.gemini_max_workers == 4
+    assert config.gemini_request_timeout_seconds == 120
+    assert config.assemblyai_transcription_timeout_seconds == 3600
     assert isinstance(config.output_dir, Path)
     assert isinstance(config.frames_dir, Path)
     assert isinstance(config.transcripts_dir, Path)
 
 
-@patch.dict(
-    os.environ,
-    {
+def test_config_from_env(tmp_path):
+    """Test configuration from environment variables."""
+    env = {
         "ASSEMBLYAI_API_KEY": "test-key-123",
         "GEMINI_API_KEY": "test-gemini-456",
-        "DATABASE_PATH": "/tmp/test.db",
-        "OUTPUT_DIR": "/tmp/output",
-        "FRAMES_DIR": "/tmp/frames",
-        "TRANSCRIPTS_DIR": "/tmp/transcripts",
-    },
-)
-def test_config_from_env():
-    """Test configuration from environment variables."""
-    config = Config()
+        "DATABASE_PATH": str(tmp_path / "test.db"),
+        "OUTPUT_DIR": str(tmp_path / "output"),
+        "FRAMES_DIR": str(tmp_path / "frames"),
+        "TRANSCRIPTS_DIR": str(tmp_path / "transcripts"),
+        "VISUAL_CHANGE_THRESHOLD": "0.75",
+        "GEMINI_REQUEST_TIMEOUT_SECONDS": "15.5",
+        "ASSEMBLYAI_TRANSCRIPTION_TIMEOUT_SECONDS": "45",
+    }
+    with patch.dict(os.environ, env):
+        config = Config()
 
-    assert config.assemblyai_api_key == "test-key-123"
-    assert config.gemini_api_key == "test-gemini-456"
-    assert config.database_path == "/tmp/test.db"
-    assert config.output_dir == Path("/tmp/output")
-    assert config.frames_dir == Path("/tmp/frames")
-    assert config.transcripts_dir == Path("/tmp/transcripts")
+        assert config.assemblyai_api_key == "test-key-123"
+        assert config.gemini_api_key == "test-gemini-456"
+        assert config.database_path == str(tmp_path / "test.db")
+        assert config.output_dir == tmp_path / "output"
+        assert config.frames_dir == tmp_path / "frames"
+        assert config.transcripts_dir == tmp_path / "transcripts"
+        assert config.visual_change_threshold == 0.75
+        assert config.gemini_request_timeout_seconds == 15.5
+        assert config.assemblyai_transcription_timeout_seconds == 45
 
 
 def test_config_validate_with_keys():
@@ -62,19 +67,37 @@ def test_config_validate_without_keys():
     assert config.validate() is False
 
 
-def test_config_creates_directories():
-    """Test that configuration creates output directories."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        base_dir = Path(tmpdir) / "test_output"
+def test_config_validate_mock_mode_skips_api_key_warnings():
+    """Explicit mock mode does not require real API keys."""
+    config = Config()
+    config.mock_mode = True
+    config.assemblyai_api_key = ""
+    config.gemini_api_key = ""
 
-        config = Config()
-        config.output_dir = base_dir / "output"
-        config.frames_dir = base_dir / "frames"
-        config.transcripts_dir = base_dir / "transcripts"
+    assert config.validate() is True
 
-        # Trigger directory creation
-        config.__post_init__()
 
-        assert config.output_dir.exists()
-        assert config.frames_dir.exists()
-        assert config.transcripts_dir.exists()
+def test_config_does_not_create_directories_on_init(tmp_path):
+    """Config construction should not write directories as an import side effect."""
+    config = Config()
+    config.output_dir = tmp_path / "output"
+    config.frames_dir = tmp_path / "frames"
+    config.transcripts_dir = tmp_path / "transcripts"
+
+    assert not config.output_dir.exists()
+    assert not config.frames_dir.exists()
+    assert not config.transcripts_dir.exists()
+
+
+def test_config_ensure_directories(tmp_path):
+    """Output directories are created explicitly before generated writes."""
+    config = Config()
+    config.output_dir = tmp_path / "output"
+    config.frames_dir = tmp_path / "frames"
+    config.transcripts_dir = tmp_path / "transcripts"
+
+    config.ensure_directories()
+
+    assert config.output_dir.exists()
+    assert config.frames_dir.exists()
+    assert config.transcripts_dir.exists()

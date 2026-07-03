@@ -41,7 +41,9 @@ class Config:
     frame_interval_seconds: int = field(default_factory=lambda: int(_env("FRAME_INTERVAL_SECONDS", "30")))
 
     # Visual change detection
-    visual_change_threshold: float = 0.5  # Default threshold for scene changes
+    visual_change_threshold: float = field(
+        default_factory=lambda: float(_env("VISUAL_CHANGE_THRESHOLD", "0.5"))
+    )
 
     # Concurrent Gemini calls for boundary descriptions and chapter summaries
     gemini_max_workers: int = field(default_factory=lambda: int(_env("GEMINI_MAX_WORKERS", "4")))
@@ -61,14 +63,17 @@ class Config:
         default_factory=lambda: Path(_env("TRANSCRIPTS_DIR", "./output/transcripts"))
     )
 
-    def __post_init__(self):
-        """Create output directories if they don't exist."""
+    def ensure_directories(self) -> None:
+        """Create output directories before writing generated artifacts."""
         self.output_dir.mkdir(parents=True, exist_ok=True)
         self.frames_dir.mkdir(parents=True, exist_ok=True)
         self.transcripts_dir.mkdir(parents=True, exist_ok=True)
 
     def validate(self) -> bool:
         """Validate configuration."""
+        if self.mock_mode:
+            return True
+
         is_valid = True
 
         if not self.assemblyai_api_key:

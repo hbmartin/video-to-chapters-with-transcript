@@ -157,6 +157,7 @@ class TranscriptGenerator:
         }
 
         # Save transcript to file
+        config.transcripts_dir.mkdir(parents=True, exist_ok=True)
         transcript_path = config.transcripts_dir / f"{video_id}_transcript.json"
         with open(transcript_path, "w") as f:
             json.dump(transcript_data, f, indent=2)
@@ -277,6 +278,7 @@ class TranscriptGenerator:
             }
 
             # Save to file
+            config.transcripts_dir.mkdir(parents=True, exist_ok=True)
             transcript_path = config.transcripts_dir / f"{video_id}_transcript.json"
             with open(transcript_path, "w") as f:
                 json.dump(transcript_data, f, indent=2)
