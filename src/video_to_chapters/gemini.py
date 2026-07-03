@@ -4,11 +4,12 @@ import time
 from collections.abc import Sequence
 from typing import Any, TypeVar
 
+import httpx
 from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
 from loguru import logger
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from .config import config
 
@@ -30,6 +31,7 @@ T = TypeVar("T", bound=BaseModel)
 
 # HTTP status codes worth retrying: rate limits and transient server errors
 _RETRYABLE_CODES = {429, 500, 502, 503, 504}
+_TRANSIENT_ERRORS = (TimeoutError, httpx.TransportError)
 
 
 class GeminiError(Exception):
@@ -45,6 +47,7 @@ class GeminiClient:
         model: str | None = None,
         max_retries: int = 3,
         initial_backoff_seconds: float = 2.0,
+        request_timeout_seconds: float | None = None,
     ):
         """Initialize the client. Raises GeminiError if no API key is configured."""
         api_key = api_key or config.gemini_api_key
@@ -56,7 +59,15 @@ class GeminiClient:
         self.model = model or config.gemini_model
         self.max_retries = max_retries
         self.initial_backoff_seconds = initial_backoff_seconds
-        self._client = genai.Client(api_key=api_key)
+        timeout_seconds = (
+            config.gemini_request_timeout_seconds
+            if request_timeout_seconds is None
+            else request_timeout_seconds
+        )
+        self._client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(timeout=int(timeout_seconds * 1000)),
+        )
 
     def generate_structured(self, contents: Sequence[Any], schema: type[T]) -> T:
         """Generate a response validated against a Pydantic schema.
@@ -93,7 +104,9 @@ class GeminiClient:
                 )
                 if attempt < self.max_retries:
                     time.sleep(backoff)
-            except Exception as e:  # noqa: BLE001 - network/parse errors are also retryable
+            except ValidationError as e:
+                raise GeminiError(f"Gemini returned invalid structured output: {e}") from e
+            except _TRANSIENT_ERRORS as e:
                 last_error = e
                 logger.warning(f"Gemini request failed (attempt {attempt}/{self.max_retries}): {e}")
                 if attempt < self.max_retries:

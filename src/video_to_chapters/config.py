@@ -45,6 +45,14 @@ class Config:
 
     # Concurrent Gemini calls for boundary descriptions and chapter summaries
     gemini_max_workers: int = field(default_factory=lambda: int(_env("GEMINI_MAX_WORKERS", "4")))
+    gemini_request_timeout_seconds: float = field(
+        default_factory=lambda: float(_env("GEMINI_REQUEST_TIMEOUT_SECONDS", "120"))
+    )
+
+    # Total deadline for the blocking AssemblyAI transcription call
+    assemblyai_transcription_timeout_seconds: float = field(
+        default_factory=lambda: float(_env("ASSEMBLYAI_TRANSCRIPTION_TIMEOUT_SECONDS", "3600"))
+    )
 
     # Output paths
     output_dir: Path = field(default_factory=lambda: Path(_env("OUTPUT_DIR", "./output")))

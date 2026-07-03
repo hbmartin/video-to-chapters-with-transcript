@@ -4,6 +4,8 @@ import json
 import os
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +17,10 @@ from .models import Database, Transcript, Video
 
 # Rough speaking-rate estimate used when word-level timing is unavailable
 WORDS_PER_SECOND = 3.0
+
+
+class TranscriptionTimeoutError(Exception):
+    """Raised when AssemblyAI transcription exceeds the app-level deadline."""
 
 
 class TranscriptSegment:
@@ -95,6 +101,26 @@ class TranscriptGenerator:
             logger.error("ffmpeg not found - install ffmpeg and make sure it is on your PATH")
             audio_path.unlink(missing_ok=True)
             return None
+
+    def _transcribe_with_timeout(
+        self, audio_path: Path, config_aai: aai.TranscriptionConfig
+    ) -> aai.Transcript:
+        """Run AssemblyAI's blocking transcription call with a total deadline."""
+        if not self.transcriber:
+            raise RuntimeError("AssemblyAI transcriber is not configured")
+
+        timeout_seconds = config.assemblyai_transcription_timeout_seconds
+        executor = ThreadPoolExecutor(max_workers=1)
+        future = executor.submit(self.transcriber.transcribe, str(audio_path), config=config_aai)
+        try:
+            return future.result(timeout=timeout_seconds)
+        except FutureTimeout as e:
+            future.cancel()
+            raise TranscriptionTimeoutError(
+                f"AssemblyAI transcription exceeded {timeout_seconds:.0f}s timeout"
+            ) from e
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
 
     def generate_transcript_mock(self, video_id: int) -> Transcript | None:
         """Generate mock transcript for testing (when API is not available)."""
@@ -215,8 +241,8 @@ class TranscriptGenerator:
             )
 
             # transcribe() blocks until the transcript is completed or errored,
-            # so no additional polling is needed
-            transcript_response = self.transcriber.transcribe(str(audio_path), config=config_aai)
+            # so enforce an app-level deadline around the whole operation.
+            transcript_response = self._transcribe_with_timeout(audio_path, config_aai)
 
             if transcript_response.status == aai.TranscriptStatus.error:
                 logger.error(f"Transcription failed: {transcript_response.error}")

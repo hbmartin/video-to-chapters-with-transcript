@@ -10,6 +10,7 @@ from src.video_to_chapters.models import Database, Transcript
 from src.video_to_chapters.transcript_generator import (
     WORDS_PER_SECOND,
     TranscriptGenerator,
+    TranscriptionTimeoutError,
 )
 
 
@@ -122,6 +123,28 @@ def test_extract_audio_uses_unique_temp_files(generator, monkeypatch):
         for p in (path1, path2):
             if p:
                 p.unlink(missing_ok=True)
+
+
+def test_transcribe_with_timeout_raises_when_deadline_expires(generator, monkeypatch, tmp_path):
+    """The AssemblyAI blocking call is bounded by an app-level timeout."""
+    fake_future = MagicMock()
+    fake_future.result.side_effect = TimeoutError
+    fake_executor = MagicMock()
+    fake_executor.submit.return_value = fake_future
+    monkeypatch.setattr(
+        "src.video_to_chapters.transcript_generator.ThreadPoolExecutor",
+        MagicMock(return_value=fake_executor),
+    )
+    monkeypatch.setattr(
+        "src.video_to_chapters.transcript_generator.config.assemblyai_transcription_timeout_seconds", 0.01
+    )
+    generator.transcriber = MagicMock()
+
+    with pytest.raises(TranscriptionTimeoutError):
+        generator._transcribe_with_timeout(tmp_path / "audio.wav", MagicMock())
+
+    fake_future.cancel.assert_called_once()
+    fake_executor.shutdown.assert_called_once_with(wait=False, cancel_futures=True)
 
 
 def test_get_speaker_transcript_at_time(generator, tmp_path):

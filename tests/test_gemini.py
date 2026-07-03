@@ -28,6 +28,15 @@ def test_requires_api_key():
             GeminiClient()
 
 
+def test_configures_request_timeout():
+    """Gemini client passes an SDK request timeout in milliseconds."""
+    with patch("src.video_to_chapters.gemini.genai.Client") as mock_client:
+        GeminiClient(api_key="test-key", request_timeout_seconds=12.5)
+
+    http_options = mock_client.call_args.kwargs["http_options"]
+    assert http_options.timeout == 12_500
+
+
 def test_returns_parsed_response():
     """A parsed structured response is returned directly."""
     client = _make_client()
@@ -93,12 +102,27 @@ def test_exhausted_retries_raise():
     assert client._client.models.generate_content.call_count == 2
 
 
-def test_invalid_json_is_retried_then_raises():
-    """Unparseable model output is retried, then surfaces as an error."""
+def test_invalid_json_raises_without_retry():
+    """Unparseable model output is not treated as a transient transport failure."""
     client = _make_client(max_retries=2)
     client._client.models.generate_content.return_value = _response(parsed=None, text="not json")
 
-    with pytest.raises(GeminiError):
+    with pytest.raises(GeminiError, match="invalid structured output"):
         client.generate_structured(["prompt"], ChapterSummary)
 
+    assert client._client.models.generate_content.call_count == 1
+
+
+def test_retries_transport_timeout_then_succeeds():
+    """Low-level transport timeouts are retried."""
+    client = _make_client(max_retries=2)
+    expected = ChapterSummary(title="T", summary="S")
+    client._client.models.generate_content.side_effect = [
+        TimeoutError("timed out"),
+        _response(parsed=expected),
+    ]
+
+    result = client.generate_structured(["prompt"], ChapterSummary)
+
+    assert result is expected
     assert client._client.models.generate_content.call_count == 2
