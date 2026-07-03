@@ -1,7 +1,9 @@
 """Video ingestion module for processing video files."""
 
+import json
 import os
 import subprocess
+from fractions import Fraction
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +20,22 @@ class VideoIngestion:
     def __init__(self, database: Database):
         """Initialize video ingestion handler."""
         self.db = database
+
+    def _parse_frame_rate(self, frame_rate: str | None) -> float:
+        """Parse ffprobe's r_frame_rate safely.
+
+        ffprobe normally returns a fraction string like ``30000/1001``. Treat
+        missing, zero, or malformed values as unknown instead of evaluating
+        metadata as code.
+        """
+        if not frame_rate:
+            return 0.0
+
+        try:
+            return float(Fraction(frame_rate))
+        except (ValueError, ZeroDivisionError) as e:
+            logger.warning(f"Could not parse frame rate '{frame_rate}': {e}")
+            return 0.0
 
     def validate_file(self, file_path: Path) -> bool:
         """Validate video file format and integrity."""
@@ -55,8 +73,6 @@ class VideoIngestion:
             ]
 
             result = subprocess.run(cmd, capture_output=True, text=True, check=True)
-            import json
-
             metadata = json.loads(result.stdout)
 
             # Extract duration
@@ -73,7 +89,7 @@ class VideoIngestion:
                 "duration": duration,
                 "width": int(video_stream.get("width", 0)) if video_stream else 0,
                 "height": int(video_stream.get("height", 0)) if video_stream else 0,
-                "fps": eval(video_stream.get("r_frame_rate", "0/1")) if video_stream else 0,
+                "fps": self._parse_frame_rate(video_stream.get("r_frame_rate")) if video_stream else 0,
                 "codec": video_stream.get("codec_name", "unknown") if video_stream else "unknown",
             }
 
