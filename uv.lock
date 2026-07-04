@@ -1,6 +1,13 @@
 version = 1
 revision = 2
 requires-python = ">=3.13"
+resolution-markers = [
+    "python_full_version >= '3.14'",
+    "python_full_version < '3.14'",
+]
+
+[manifest]
+constraints = [{ name = "pycparser", specifier = ">=2.23,<3.0" }]
 
 [[package]]
 name = "annotated-types"
