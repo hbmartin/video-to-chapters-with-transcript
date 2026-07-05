@@ -71,6 +71,12 @@ def _progress_bar() -> Progress:
     )
 
 
+def _validate_runtime_config(require_api_keys: bool) -> None:
+    """Fail command startup before invalid config reaches API clients."""
+    if not config.validate(require_api_keys=require_api_keys):
+        raise click.ClickException("Invalid configuration; check logs for details")
+
+
 @click.group()
 @click.option("-v", "--verbose", is_flag=True, help="Enable verbose logging.")
 def main(verbose: bool) -> None:
@@ -111,8 +117,12 @@ def process(
     use_mock = mock or config.mock_mode
 
     if dry_run:
+        _validate_runtime_config(require_api_keys=False)
         _dry_run_estimate(video_path, auto_chapters)
         return
+
+    _validate_runtime_config(require_api_keys=not use_mock)
+    config.ensure_directories()
 
     db = Database(config.database_path)
     db.create_tables()
@@ -305,6 +315,9 @@ def show(video_id: int | None, output_format: str, output: str | None) -> None:
 @click.option("--mock", is_flag=True, help="Use fake AI responses instead of calling APIs (testing only).")
 def regenerate(video_id: int | None, threshold: float, output_format: str, mock: bool) -> None:
     """Regenerate chapters with a different threshold (reuses cached summaries)."""
+    use_mock = mock or config.mock_mode
+    _validate_runtime_config(require_api_keys=not use_mock)
+
     db = Database(config.database_path)
 
     with db as session:
@@ -318,7 +331,7 @@ def regenerate(video_id: int | None, threshold: float, output_format: str, mock:
     logger.info(f"Regenerating chapters for: {video.file_name}")
 
     try:
-        chapter_gen = ChapterGenerator(db, use_mock=mock or config.mock_mode)
+        chapter_gen = ChapterGenerator(db, use_mock=use_mock)
     except GeminiError as e:
         raise click.ClickException(str(e)) from e
 

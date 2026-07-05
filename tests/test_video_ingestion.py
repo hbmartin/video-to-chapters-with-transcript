@@ -22,6 +22,14 @@ def test_parse_frame_rate_malicious_metadata_is_not_executed():
     assert ingestion._parse_frame_rate("__import__('os').system('touch /tmp/pwned')") == 0.0
 
 
+def test_parse_frame_rate_overflow_is_isolated():
+    """Extreme ffprobe fractions default FPS without dropping all metadata."""
+    ingestion = VideoIngestion(Database(":memory:"))
+    huge_fraction = f"{10**400}/1"
+
+    assert ingestion._parse_frame_rate(huge_fraction) == 0.0
+
+
 def test_get_video_metadata_uses_safe_frame_rate_parser(monkeypatch, tmp_path):
     """Metadata extraction keeps valid fields while safely rejecting bad FPS."""
     video_path = tmp_path / "video.mp4"

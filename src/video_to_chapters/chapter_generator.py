@@ -24,6 +24,9 @@ def _append_video_end(chapter_starts: list[float], video_duration: float) -> Non
 
 def _fixed_interval_starts(video_duration: float, interval_seconds: int) -> list[float]:
     """Return fixed chapter start/end boundaries, including short video tails."""
+    if interval_seconds <= 0:
+        raise ValueError("interval_seconds must be greater than 0")
+
     chapter_starts = [0.0]
     if video_duration <= 0:
         return chapter_starts

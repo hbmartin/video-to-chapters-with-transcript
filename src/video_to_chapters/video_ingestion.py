@@ -33,7 +33,7 @@ class VideoIngestion:
 
         try:
             return float(Fraction(frame_rate))
-        except (ValueError, ZeroDivisionError) as e:
+        except (ValueError, ZeroDivisionError, OverflowError) as e:
             logger.warning(f"Could not parse frame rate '{frame_rate}': {e}")
             return 0.0
 
