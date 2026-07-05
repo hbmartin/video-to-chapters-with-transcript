@@ -165,7 +165,6 @@ def test_transcribe_with_timeout_raises_when_deadline_expires(generator, monkeyp
     fake_transcript = SimpleNamespace(
         id="transcript-id",
         status=aai.TranscriptStatus.queued,
-        _client=SimpleNamespace(settings=SimpleNamespace(polling_interval=3.0)),
     )
     monkeypatch.setattr(
         "src.video_to_chapters.transcript_generator.config.assemblyai_transcription_timeout_seconds", 0.01
@@ -191,7 +190,6 @@ def test_transcribe_with_timeout_polls_until_completed(generator, monkeypatch, t
     queued = SimpleNamespace(
         id="transcript-id",
         status=aai.TranscriptStatus.queued,
-        _client=SimpleNamespace(settings=SimpleNamespace(polling_interval=3.0)),
     )
     completed = SimpleNamespace(status=aai.TranscriptStatus.completed)
     monkeypatch.setattr(
@@ -211,7 +209,54 @@ def test_transcribe_with_timeout_polls_until_completed(generator, monkeypatch, t
 
     assert result is completed
     fake_sleep.assert_called_once_with(3.0)
-    generator._refresh_transcript.assert_called_once_with(queued)
+    generator._refresh_transcript.assert_called_once_with(queued, timeout_seconds=5.0)
+
+
+def test_transcribe_with_timeout_bounds_refresh_by_remaining_deadline(generator, monkeypatch):
+    """The final status refresh uses the time left after sleeping."""
+    queued = SimpleNamespace(id="transcript-id", status=aai.TranscriptStatus.queued)
+    completed = SimpleNamespace(status=aai.TranscriptStatus.completed)
+    generator.assemblyai_polling_interval_seconds = 3.0
+    monkeypatch.setattr(
+        "src.video_to_chapters.transcript_generator.time.monotonic",
+        MagicMock(side_effect=[0.0, 4.5]),
+    )
+    fake_sleep = MagicMock()
+    monkeypatch.setattr("src.video_to_chapters.transcript_generator.time.sleep", fake_sleep)
+    generator._refresh_transcript = MagicMock(return_value=completed)
+
+    result = generator._wait_for_transcript(queued, deadline=5.0, timeout_seconds=5.0)
+
+    assert result is completed
+    fake_sleep.assert_called_once_with(3.0)
+    generator._refresh_transcript.assert_called_once_with(queued, timeout_seconds=0.5)
+
+
+def test_refresh_transcript_uses_public_client_with_per_request_timeout(generator):
+    """Refreshing does not require private Transcript internals and bounds the HTTP request."""
+    response = SimpleNamespace(
+        status_code=200,
+        json=MagicMock(
+            return_value={
+                "id": "transcript-id",
+                "status": "completed",
+                "text": "done",
+                "words": [{"text": "done", "start": 0, "end": 100, "confidence": 0.99}],
+            }
+        ),
+    )
+    http_client = SimpleNamespace(get=MagicMock(return_value=response))
+    generator.assemblyai_client = SimpleNamespace(http_client=http_client)
+    transcript = SimpleNamespace(id="transcript-id", status=aai.TranscriptStatus.processing)
+
+    refreshed = generator._refresh_transcript(transcript, timeout_seconds=0.25)
+
+    http_client.get.assert_called_once_with("/v2/transcript/transcript-id", timeout=0.25)
+    assert refreshed.id == "transcript-id"
+    assert refreshed.status == "completed"
+    assert refreshed.words[0].text == "done"
+    assert refreshed.utterances is None
+    assert refreshed.chapters is None
 
 
 def test_get_speaker_transcript_at_time(generator, tmp_path):

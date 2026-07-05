@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import assemblyai as aai
@@ -16,6 +17,7 @@ from .models import Database, Transcript, Video
 
 # Rough speaking-rate estimate used when word-level timing is unavailable
 WORDS_PER_SECOND = 3.0
+TRANSCRIPT_OPTIONAL_FIELDS = ("error", "text", "words", "utterances", "chapters")
 
 
 class TranscriptionTimeoutError(Exception):
@@ -50,6 +52,8 @@ class TranscriptGenerator:
         self.db = database
         self.use_mock = config.mock_mode if use_mock is None else use_mock
         self.api_key = config.assemblyai_api_key
+        self.assemblyai_client: aai.Client | None = None
+        self.assemblyai_polling_interval_seconds = aai.Settings().polling_interval
         self.transcriber: aai.Transcriber | None = None
 
         if not self.use_mock:
@@ -59,7 +63,9 @@ class TranscriptGenerator:
                     http_timeout=config.assemblyai_transcription_timeout_seconds,
                     sync_http_timeout=config.assemblyai_transcription_timeout_seconds,
                 )
-                self.transcriber = aai.Transcriber(client=aai.Client(settings=settings))
+                self.assemblyai_polling_interval_seconds = settings.polling_interval
+                self.assemblyai_client = aai.Client(settings=settings)
+                self.transcriber = aai.Transcriber(client=self.assemblyai_client)
             else:
                 logger.warning(
                     "ASSEMBLYAI_API_KEY is not configured; transcript generation will fail. "
@@ -125,10 +131,10 @@ class TranscriptGenerator:
         terminal_statuses = (aai.TranscriptStatus.completed, aai.TranscriptStatus.error)
         while transcript.status not in terminal_statuses:
             remaining_seconds = self._remaining_transcription_seconds(deadline, timeout_seconds)
-            polling_interval = transcript._client.settings.polling_interval
+            polling_interval = self.assemblyai_polling_interval_seconds
             time.sleep(min(polling_interval, remaining_seconds))
-            self._remaining_transcription_seconds(deadline, timeout_seconds)
-            transcript = self._refresh_transcript(transcript)
+            remaining_seconds = self._remaining_transcription_seconds(deadline, timeout_seconds)
+            transcript = self._refresh_transcript(transcript, timeout_seconds=remaining_seconds)
 
         return transcript
 
@@ -140,12 +146,41 @@ class TranscriptGenerator:
             )
         return remaining_seconds
 
-    def _refresh_transcript(self, transcript: aai.Transcript) -> aai.Transcript:
+    def _refresh_transcript(self, transcript: aai.Transcript, timeout_seconds: float) -> Any:
+        if not self.assemblyai_client:
+            raise RuntimeError("AssemblyAI client is not configured")
+
         if not transcript.id:
             raise RuntimeError("AssemblyAI transcript ID is missing")
 
-        response = aai.api.get_transcript(transcript._client.http_client, transcript.id)
-        return aai.Transcript.from_response(client=transcript._client, response=response)
+        response = self.assemblyai_client.http_client.get(
+            f"/v2/transcript/{transcript.id}",
+            timeout=timeout_seconds,
+        )
+        if response.status_code != 200:
+            raise aai.TranscriptError(
+                f"failed to retrieve transcript {transcript.id}: {self._assemblyai_error_message(response)}",
+                response.status_code,
+            )
+
+        transcript_data = response.json()
+        for field in TRANSCRIPT_OPTIONAL_FIELDS:
+            transcript_data.setdefault(field, None)
+
+        return self._object_from_json(transcript_data)
+
+    def _assemblyai_error_message(self, response: Any) -> str:
+        try:
+            return response.json()["error"]
+        except Exception:
+            return getattr(response, "text", "")
+
+    def _object_from_json(self, value: Any) -> Any:
+        if isinstance(value, dict):
+            return SimpleNamespace(**{key: self._object_from_json(item) for key, item in value.items()})
+        if isinstance(value, list):
+            return [self._object_from_json(item) for item in value]
+        return value
 
     def generate_transcript_mock(self, video_id: int) -> Transcript | None:
         """Generate mock transcript for testing (when API is not available)."""
